@@ -26,6 +26,13 @@ public class BmProcesosMasivosController(ConnectionDB connectionDB, IConfigurati
         BmProcesoMasivoRequest request,
         bool includeExecutionFields)
     {
+        if (includeExecutionFields && (string.IsNullOrWhiteSpace(request.BienesCsv)
+            || request.BienesCsv.Length > 30000
+            || !System.Text.RegularExpressions.Regex.IsMatch(request.BienesCsv, @"^[1-9][0-9]*:[0-9]+(,[1-9][0-9]*:[0-9]+)*$")))
+        {
+            return BmDb.InvalidList<BmProcesoMasivoResponse>("Debe previsualizar un lote valido de bienes antes de ejecutar (maximo 30000 caracteres).");
+        }
+
         if (!BmDb.TryGetEmpresa(config, out var empresa, out var error))
         {
             return BmDb.InvalidList<BmProcesoMasivoResponse>(error);
@@ -46,6 +53,7 @@ public class BmProcesosMasivosController(ConnectionDB connectionDB, IConfigurati
 
         if (includeExecutionFields)
         {
+            cmd.Parameters.Add("p_BienesCsv", OracleDbType.Clob).Value = request.BienesCsv;
             cmd.Parameters.Add("p_ConceptoMovId", OracleDbType.Int32).Value = request.ConceptoMovId;
             cmd.Parameters.Add("p_FechaMovimiento", OracleDbType.Date).Value = BmDb.DbValue(request.FechaMovimiento);
             cmd.Parameters.Add("p_UsuarioId", OracleDbType.Int32).Value = request.UsuarioId;

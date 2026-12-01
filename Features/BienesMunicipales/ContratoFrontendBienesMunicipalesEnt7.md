@@ -97,3 +97,67 @@ Resultado:
 - Retorna detalle con totales del lote.
 
 El manejo es parcial: los exitosos quedan aplicados y los rechazados se reportan con mensaje.
+
+## Correccion REQ 09 (2026-11-25)
+
+Instalar `Sql/21_FIX_BM_ING_MOV_MAS.sql` como BM y desplegar backend y frontend
+actualizados en conjunto. El script no instala objetos BMC ni modifica conteos.
+
+`POST /api/BmProcesosMasivos/Preview` mantiene su contrato. Cada fila elegible
+incluye `codigoBien` y `codigoMovBien` vigente; conservar ambos para ejecutar.
+No hay paginacion: `data` contiene el lote completo y `cantidadRegistros` su total.
+
+`POST /api/BmProcesosMasivos/Execute` agrega `bienesCsv`, obligatorio, con pares
+`codigoBien:codigoMovBien` separados por coma (hasta 30000 caracteres). Ejemplo:
+
+```json
+{
+  "codigoIcp": 1001,
+  "codigoDirOrigen": 7,
+  "codigoArticulo": 0,
+  "placasCsv": "",
+  "responsableText": "",
+  "codigoDirDestino": 8,
+  "conceptoMovId": 12,
+  "fechaMovimiento": "2026-11-25",
+  "usuarioId": 1,
+  "observacion": "Traslado autorizado",
+  "bienesCsv": "10:99,11:100"
+}
+```
+
+La ejecucion usa exclusivamente esos bienes de la empresa configurada, sin
+ampliar la seleccion por filtros. Si cambia cualquier parametro en pantalla,
+se exige otra previsualizacion. Si cambia el movimiento vigente de un bien,
+se rechaza esa fila. Filas rechazadas en preview conservan movimiento 0 y
+no se trasladan. Una ejecucion terminada exige una nueva previsualizacion
+antes de volver a ejecutar.
+
+Se mantiene `ResultDto<List<BmProcesoMasivoResponse>>`: `isValid`, `message`,
+`data`, `page`, `totalPage`, `cantidadRegistros`. Cada fila conserva `estado`,
+`mensaje`, `codigoMovBien`, `totalProcesados`, `totalExitosos` y `totalRechazados`.
+Por ejemplo, una fila fallida contiene `estado: "RECHAZADO"`, `codigoMovBien: 0`
+y el motivo en `mensaje`. `isValid: true` indica que el proceso termino, no que
+todas sus filas fueron exitosas; revisar siempre los totales y estados.
+
+Los errores por bien revierten solo ese movimiento y guardan detalle rechazado.
+Errores globales de parametros, destino, concepto o persistencia de auditoria
+revierten el proceso completo y retornan `isValid: false`. El concepto debe
+pertenecer al titulo 4 y a la empresa configurada. `usuarioId` debe ser positivo;
+el frontend lo obtiene de la sesion y no permite editarlo manualmente.
+
+Las escrituras de estos flujos se serializan mediante bloqueos exclusivos de
+BM_BIENES, BM_MOV_BIENES y BM_SOL_MOV_BIENES en ese orden. Esto protege los
+identificadores legacy MAX+1 sin reiniciar secuencias; puede hacer esperar otras
+escrituras mientras dura un lote. Validar tiempos con volumen real.
+
+### Cursor de previsualizacion verificado en QA
+
+Aplicar tambien `Sql/22_FIX_BM_MOV_LECTURAS.sql`: actualiza el cursor de
+`SP_BM_PROC_MAS_PRE` para incluir `NRO_PLACA` y los campos de respuesta esperados
+por el backend. La ruta y el cuerpo de Preview no cambian.
+Prueba controlada aprobada: 3 bienes procesados, 1 exitoso y 2 rechazados
+(uno por version desactualizada y otro por fallo inducido de auditoria).
+Al volver a previsualizar sin el fallo inducido, los 3 bienes se trasladaron
+correctamente. Se comprobo que no hubo movimientos duplicados al repetir
+el snapshot anterior ni movimiento persistido de la fila que fallo.

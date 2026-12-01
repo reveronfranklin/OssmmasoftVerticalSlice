@@ -22,10 +22,11 @@ public class BmReportesController(ConnectionDB connectionDB, IConfiguration conf
     {
         var result = await GetPlacaAsync(request);
         if (!result.IsValid || result.Data is null) return Ok(result);
+        if (result.Data.Count == 0) return Ok(BmDb.InvalidList<BmReportePlacaResponse>("No hay registros para la placa y el ICP seleccionados."));
 
         var bytes = BmReportesExport.GeneratePdf(
             "REPORTE DE BIEN POR PLACA",
-            $"Placa: {request.NumeroPlaca}",
+            $"Placa: {request.NumeroPlaca?.Trim()} | ICP: {(request.CodigoIcp > 0 ? request.CodigoIcp.ToString() : "Todos")}",
             result.Data,
             BmReportesExport.PlacaColumns());
 
@@ -37,6 +38,7 @@ public class BmReportesController(ConnectionDB connectionDB, IConfiguration conf
     {
         var result = await GetPlacaAsync(request);
         if (!result.IsValid || result.Data is null) return Ok(result);
+        if (result.Data.Count == 0) return Ok(BmDb.InvalidList<BmReportePlacaResponse>("No hay registros para la placa y el ICP seleccionados."));
 
         var bytes = BmReportesExport.GenerateExcel("Placa", result.Data, BmReportesExport.PlacaColumns());
         return BmReportesExport.BuildExcelFile(this, "bm-reporte-placa", bytes);
@@ -71,7 +73,8 @@ public class BmReportesController(ConnectionDB connectionDB, IConfiguration conf
     {
         var result = await GetFichaAsync(request);
         if (!result.IsValid || result.Data is null) return Ok(result);
-        var bytes = BmReportesExport.GeneratePdf("REPORTE DE FICHA DEL BIEN", $"Placa: {request.NumeroPlaca}", result.Data, BmReportesExport.FichaColumns());
+        if (result.Data.Count == 0) return Ok(BmDb.InvalidList<BmReporteFichaResponse>("No hay registros para la placa y el ICP seleccionados."));
+        var bytes = BmReportesExport.GeneratePdf("REPORTE DE FICHA DEL BIEN", $"Placa: {request.NumeroPlaca?.Trim()} | ICP: {(request.CodigoIcp > 0 ? request.CodigoIcp.ToString() : "Todos")}", result.Data, BmReportesExport.FichaColumns());
         return BmReportesExport.BuildPdfFile(this, "bm-reporte-ficha", bytes);
     }
 
@@ -80,6 +83,7 @@ public class BmReportesController(ConnectionDB connectionDB, IConfiguration conf
     {
         var result = await GetFichaAsync(request);
         if (!result.IsValid || result.Data is null) return Ok(result);
+        if (result.Data.Count == 0) return Ok(BmDb.InvalidList<BmReporteFichaResponse>("No hay registros para la placa y el ICP seleccionados."));
         var bytes = BmReportesExport.GenerateExcel("Ficha", result.Data, BmReportesExport.FichaColumns());
         return BmReportesExport.BuildExcelFile(this, "bm-reporte-ficha", bytes);
     }
@@ -95,6 +99,8 @@ public class BmReportesController(ConnectionDB connectionDB, IConfiguration conf
     {
         var result = await GetUbicacionAsync(request);
         if (!result.IsValid || result.Data is null) return Ok(result);
+        if (!result.Data.Any(row => row.TotalBienes > 0))
+            return Ok(BmDb.InvalidList<BmReporteUbicacionResponse>("No hay bienes vigentes para el ICP seleccionado."));
 
         var bytes = BmReportesExport.GeneratePdf(
             "REPORTE DE BIENES POR UBICACION",
@@ -110,6 +116,8 @@ public class BmReportesController(ConnectionDB connectionDB, IConfiguration conf
     {
         var result = await GetUbicacionAsync(request);
         if (!result.IsValid || result.Data is null) return Ok(result);
+        if (!result.Data.Any(row => row.TotalBienes > 0))
+            return Ok(BmDb.InvalidList<BmReporteUbicacionResponse>("No hay bienes vigentes para el ICP seleccionado."));
 
         var bytes = BmReportesExport.GenerateExcel("Ubicacion", result.Data, BmReportesExport.UbicacionColumns());
         return BmReportesExport.BuildExcelFile(this, "bm-reporte-ubicacion", bytes);
@@ -273,6 +281,10 @@ public class BmReportesController(ConnectionDB connectionDB, IConfiguration conf
 
     private async Task<ResultDto<List<BmReportePlacaResponse>>> GetPlacaAsync(BmReportePlacaRequest request)
     {
+        if (string.IsNullOrWhiteSpace(request.NumeroPlaca))
+            return BmDb.InvalidList<BmReportePlacaResponse>("Indique el numero de placa completo.");
+        if (request.CodigoIcp < 0)
+            return BmDb.InvalidList<BmReportePlacaResponse>("Seleccione un ICP valido.");
         if (!BmDb.TryGetEmpresa(config, out var empresa, out var error))
         {
             return BmDb.InvalidList<BmReportePlacaResponse>(error);
@@ -284,7 +296,8 @@ public class BmReportesController(ConnectionDB connectionDB, IConfiguration conf
 
         using var cmd = BmDb.StoredProcedure("BM.SP_BM_REP_PLACA", cn);
         cmd.Parameters.Add("p_CodigoEmpresa", OracleDbType.Int32).Value = empresa;
-        cmd.Parameters.Add("p_NumeroPlaca", OracleDbType.Varchar2).Value = BmDb.DbValue(request.NumeroPlaca);
+        cmd.Parameters.Add("p_NumeroPlaca", OracleDbType.Varchar2).Value = BmDb.DbValue(request.NumeroPlaca?.Trim());
+        cmd.Parameters.Add("p_CodigoIcp", OracleDbType.Int32).Value = request.CodigoIcp;
         cmd.Parameters.Add("p_ResultSet", OracleDbType.RefCursor, ParameterDirection.Output);
 
         return await BmDb.ExecuteListAsync(cmd, MapPlaca);
@@ -342,13 +355,18 @@ public class BmReportesController(ConnectionDB connectionDB, IConfiguration conf
 
     private async Task<ResultDto<List<BmReporteFichaResponse>>> GetFichaAsync(BmReportePlacaRequest request)
     {
+        if (string.IsNullOrWhiteSpace(request.NumeroPlaca))
+            return BmDb.InvalidList<BmReporteFichaResponse>("Indique el numero de placa completo.");
+        if (request.CodigoIcp < 0)
+            return BmDb.InvalidList<BmReporteFichaResponse>("Seleccione un ICP valido.");
         if (!BmDb.TryGetEmpresa(config, out var empresa, out var error)) return BmDb.InvalidList<BmReporteFichaResponse>(error);
         using var cn = connectionDB.GetBmConnection();
         var openError = await BmDb.TryOpenAsync(cn, "BM");
         if (openError is not null) return BmDb.InvalidList<BmReporteFichaResponse>(openError);
         using var cmd = BmDb.StoredProcedure("BM.SP_BM_REP_FICHA", cn);
         cmd.Parameters.Add("p_CodigoEmpresa", OracleDbType.Int32).Value = empresa;
-        cmd.Parameters.Add("p_NumeroPlaca", OracleDbType.Varchar2).Value = BmDb.DbValue(request.NumeroPlaca);
+        cmd.Parameters.Add("p_NumeroPlaca", OracleDbType.Varchar2).Value = BmDb.DbValue(request.NumeroPlaca?.Trim());
+        cmd.Parameters.Add("p_CodigoIcp", OracleDbType.Int32).Value = request.CodigoIcp;
         cmd.Parameters.Add("p_ResultSet", OracleDbType.RefCursor, ParameterDirection.Output);
         return await BmDb.ExecuteListAsync(cmd, reader => new BmReporteFichaResponse(
             reader.SafeGetString("SECCION"),

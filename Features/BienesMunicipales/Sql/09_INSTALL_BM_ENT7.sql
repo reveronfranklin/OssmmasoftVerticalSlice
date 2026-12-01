@@ -210,6 +210,7 @@ END;
 /
 
 CREATE OR REPLACE PROCEDURE BM.SP_BM_PROC_MAS_EJE (
+    p_BienesCsv IN CLOB,
     p_CodigoEmpresa IN NUMBER,
     p_CodigoIcp IN NUMBER,
     p_CodigoDirOrigen IN NUMBER,
@@ -226,6 +227,7 @@ CREATE OR REPLACE PROCEDURE BM.SP_BM_PROC_MAS_EJE (
     p_TotalRecords OUT NUMBER
 ) AS
     v_CodigoProc NUMBER;
+    v_Error VARCHAR2(500);
     v_CodigoDet NUMBER;
     v_CodigoMov NUMBER;
     v_Existe NUMBER;
@@ -233,10 +235,30 @@ CREATE OR REPLACE PROCEDURE BM.SP_BM_PROC_MAS_EJE (
     v_Exitos NUMBER := 0;
     v_Rechazos NUMBER := 0;
 BEGIN
+    -- Orden comun para evitar colisiones con escritores legacy MAX + 1.
+    LOCK TABLE BM.BM_BIENES IN EXCLUSIVE MODE;
+    LOCK TABLE BM.BM_MOV_BIENES IN EXCLUSIVE MODE;
+    LOCK TABLE BM.BM_SOL_MOV_BIENES IN EXCLUSIVE MODE;
+    IF NVL(p_UsuarioId, 0) <= 0 THEN
+        RAISE_APPLICATION_ERROR(-20003, 'Debe indicar el usuario de la operacion.');
+    END IF;
+    SELECT COUNT(1) INTO v_Existe
+      FROM BM.BM_DESCRIPTIVAS
+     WHERE CODIGO_EMPRESA = p_CodigoEmpresa AND TITULO_ID = 4
+       AND DESCRIPCION_ID = p_ConceptoMovId;
+    IF v_Existe = 0 THEN
+        RAISE_APPLICATION_ERROR(-20004, 'El concepto no pertenece al catalogo de movimientos.');
+    END IF;
+
+    IF TRIM(p_BienesCsv) IS NULL THEN
+        RAISE_APPLICATION_ERROR(-20001, 'Debe previsualizar los bienes antes de ejecutar.');
+    END IF;
+
     IF NVL(p_CodigoDirDestino, 0) = 0 OR NVL(p_ConceptoMovId, 0) = 0 OR p_FechaMovimiento IS NULL THEN
         p_TotalRecords := 0;
         p_Message := 'Debe indicar ubicacion destino, concepto y fecha.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_PROC_MASIVO FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -250,6 +272,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'La ubicacion destino no existe.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_PROC_MASIVO FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -269,41 +292,31 @@ BEGIN
         0, 0, 0, SYSDATE
     );
 
+    -- Snapshot: codigoBien:codigoMovBien. No se agregan bienes nuevos por filtros.
     FOR r IN (
-        SELECT V.CODIGO_BIEN,
-               V.NUMERO_PLACA,
-               V.NRO_PLACA,
-               V.ARTICULO,
+        SELECT B.CODIGO_BIEN, B.NUMERO_PLACA, V.NRO_PLACA, V.ARTICULO,
                V.CODIGO_DIR_BIEN CODIGO_DIR_ORIGEN,
-               V.CODIGO_ICP CODIGO_ICP_ORIGEN,
-               V.UNIDAD_TRABAJO UNIDAD_ORIGEN
-          FROM BM.BM_V_BM1 V
-          JOIN BM.BM_BIENES B
-            ON B.CODIGO_BIEN = V.CODIGO_BIEN
-           AND B.CODIGO_EMPRESA = V.CODIGO_EMPRESA
-         WHERE V.CODIGO_EMPRESA = p_CodigoEmpresa
-           AND (NVL(p_CodigoIcp, 0) = 0 OR V.CODIGO_ICP = p_CodigoIcp)
-           AND (NVL(p_CodigoDirOrigen, 0) = 0 OR V.CODIGO_DIR_BIEN = p_CodigoDirOrigen)
-           AND (NVL(p_CodigoArticulo, 0) = 0 OR B.CODIGO_ARTICULO = p_CodigoArticulo)
-           AND (
-                TRIM(p_PlacasCsv) IS NULL
-                OR INSTR(',' || UPPER(p_PlacasCsv) || ',', ',' || UPPER(TRIM(V.NUMERO_PLACA)) || ',') > 0
-                OR INSTR(',' || UPPER(p_PlacasCsv) || ',', ',' || UPPER(TRIM(V.NRO_PLACA)) || ',') > 0
-                OR INSTR(',' || REPLACE(REPLACE(UPPER(p_PlacasCsv), '-', ''), ' ', '') || ',',
-                         ',' || REPLACE(REPLACE(UPPER(TRIM(V.NUMERO_PLACA)), '-', ''), ' ', '') || ',') > 0
-                OR INSTR(',' || REPLACE(REPLACE(UPPER(p_PlacasCsv), '-', ''), ' ', '') || ',',
-                         ',' || REPLACE(REPLACE(UPPER(TRIM(V.NRO_PLACA)), '-', ''), ' ', '') || ',') > 0
-           )
-           AND (TRIM(p_ResponsableText) IS NULL OR UPPER(NVL(V.RESPONSABLE_BIEN, '')) LIKE '%' || UPPER(p_ResponsableText) || '%')
-         ORDER BY V.CODIGO_ICP, V.NUMERO_PLACA
+               V.CODIGO_ICP CODIGO_ICP_ORIGEN, V.UNIDAD_TRABAJO UNIDAD_ORIGEN,
+               V.CODIGO_MOV_BIEN
+          FROM BM.BM_BIENES B
+          LEFT JOIN BM.BM_V_BM1 V
+            ON V.CODIGO_EMPRESA = B.CODIGO_EMPRESA AND V.CODIGO_BIEN = B.CODIGO_BIEN
+         WHERE B.CODIGO_EMPRESA = p_CodigoEmpresa
+           AND REGEXP_LIKE(',' || p_BienesCsv || ',', ',' || TO_CHAR(B.CODIGO_BIEN) || ':[0-9]+,')
+         ORDER BY B.CODIGO_BIEN
     ) LOOP
         v_Total := v_Total + 1;
         SELECT NVL(MAX(CODIGO_PROC_MAS_DET), 0) + 1
           INTO v_CodigoDet
           FROM BM.BM_PROC_MAS_DET;
 
+        SAVEPOINT BM_ITEM;
+        BEGIN
+        IF r.CODIGO_MOV_BIEN IS NULL OR
+           INSTR(',' || p_BienesCsv || ',', ',' || TO_CHAR(r.CODIGO_BIEN) || ':' || TO_CHAR(r.CODIGO_MOV_BIEN) || ',') = 0 THEN
+            RAISE_APPLICATION_ERROR(-20002, 'El bien cambio desde la previsualizacion. Consulte nuevamente.');
+        END IF;
         IF r.CODIGO_DIR_ORIGEN = p_CodigoDirDestino THEN
-            v_Rechazos := v_Rechazos + 1;
             INSERT INTO BM.BM_PROC_MAS_DET (
                 CODIGO_PROC_MAS_DET, CODIGO_PROC_MASIVO, CODIGO_EMPRESA,
                 CODIGO_BIEN, NUMERO_PLACA, CODIGO_MOV_BIEN, ESTADO, MENSAJE, FECHA_INS
@@ -312,6 +325,7 @@ BEGIN
                 r.CODIGO_BIEN, r.NUMERO_PLACA, NULL, 'RECHAZADO',
                 'El bien ya esta en la ubicacion destino.', SYSDATE
             );
+            v_Rechazos := v_Rechazos + 1;
         ELSE
             SELECT NVL(MAX(CODIGO_MOV_BIEN), 0) + 1
               INTO v_CodigoMov
@@ -319,16 +333,15 @@ BEGIN
 
             INSERT INTO BM.BM_MOV_BIENES (
                 CODIGO_MOV_BIEN, CODIGO_BIEN, TIPO_MOVIMIENTO, FECHA_MOVIMIENTO,
-                CODIGO_DIR_BIEN, EXTRA1, EXTRA2, EXTRA3, FECHA_INS,
+                CODIGO_DIR_BIEN, EXTRA1, EXTRA2, EXTRA3, USUARIO_INS, FECHA_INS,
                 CODIGO_EMPRESA, CONCEPTO_MOV_ID, CODIGO_SOL_MOV_BIEN
             ) VALUES (
                 v_CodigoMov, r.CODIGO_BIEN, 'T', p_FechaMovimiento,
                 p_CodigoDirDestino, SUBSTR(p_Observacion, 1, 100),
-                'PROC_MASIVO', TO_CHAR(v_CodigoProc), SYSDATE,
+                'PROC_MASIVO', TO_CHAR(v_CodigoProc), p_UsuarioId, SYSDATE,
                 p_CodigoEmpresa, p_ConceptoMovId, NULL
             );
 
-            v_Exitos := v_Exitos + 1;
             INSERT INTO BM.BM_PROC_MAS_DET (
                 CODIGO_PROC_MAS_DET, CODIGO_PROC_MASIVO, CODIGO_EMPRESA,
                 CODIGO_BIEN, NUMERO_PLACA, CODIGO_MOV_BIEN, ESTADO, MENSAJE, FECHA_INS
@@ -337,7 +350,20 @@ BEGIN
                 r.CODIGO_BIEN, r.NUMERO_PLACA, v_CodigoMov, 'EXITOSO',
                 'Movimiento generado.', SYSDATE
             );
+            v_Exitos := v_Exitos + 1;
         END IF;
+        EXCEPTION WHEN OTHERS THEN
+            v_Error := SUBSTR(SQLERRM, 1, 500);
+            ROLLBACK TO BM_ITEM;
+            v_Rechazos := v_Rechazos + 1;
+            INSERT INTO BM.BM_PROC_MAS_DET (
+                CODIGO_PROC_MAS_DET, CODIGO_PROC_MASIVO, CODIGO_EMPRESA,
+                CODIGO_BIEN, NUMERO_PLACA, ESTADO, MENSAJE, FECHA_INS
+            ) VALUES (
+                v_CodigoDet, v_CodigoProc, p_CodigoEmpresa,
+                r.CODIGO_BIEN, r.NUMERO_PLACA, 'RECHAZADO', v_Error, SYSDATE
+            );
+        END;
     END LOOP;
 
     UPDATE BM.BM_PROC_MASIVO

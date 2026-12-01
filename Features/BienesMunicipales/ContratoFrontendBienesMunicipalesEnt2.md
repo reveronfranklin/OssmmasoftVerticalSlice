@@ -326,3 +326,32 @@ Response: lista actualizada de fotos de la placa asociada al registro eliminado.
 - Alta de bienes valida placa unica y cuarentena desde los stored procedures.
 - Edicion de bienes no modifica placa, lote ni ubicacion.
 - No existe eliminacion fisica de bienes. La salida del patrimonio se maneja por movimientos.
+
+## Correccion de incorporaciones REQ 09 (2026-11-25)
+
+Instalar `Sql/21_FIX_BM_ING_MOV_MAS.sql` junto al backend actualizado.
+`POST /api/BmBienes/Create` incluye `usuarioId` positivo, tomado de la sesion:
+
+```json
+{
+  "codigoBien": 0, "codigoArticulo": 10, "codigoDirBien": 7,
+  "cantidad": 2, "usuarioId": 1,
+  "codigoProveedor": 0, "codigoOrdenCompra": 0, "origenId": 0,
+  "fechaFabricacion": null, "numeroOrdenCompra": "", "fechaCompra": null,
+  "numeroPlaca": "", "numeroLote": "", "valorInicial": 100,
+  "valorActual": 100, "numeroFactura": "", "fechaFactura": null,
+  "tipoImpuestoId": 0
+}
+```
+
+Placa y lote se generan automaticamente: se rechazan valores manuales no vacios.
+La placa avanza desde el mayor sufijo numerico de cinco digitos existente,
+no desde la cantidad de registros. Si se agota ese rango, el alta falla sin
+truncar ni repetir placas. Se conserva la validacion de unicidad y cuarentena.
+El concepto inicial se obtiene de la empresa, titulo 4, codigo `03`.
+El bien y su movimiento inicial registran `USUARIO_INS`.
+
+La respuesta conserva `ResultDto<List<BmBienResponse>>`, con todos los bienes
+creados en `data`; no cambia la paginacion de consultas. Si falla un bien del
+lote, la incorporacion completa se revierte y responde `isValid: false` con
+el motivo en `message`.

@@ -43,6 +43,7 @@ public static class ReporteRelacionCompromisoPdfGenerator
         var culture = CultureInfo.GetCultureInfo("es-VE");
         var subtitulo = ConstruirSubtitulo(query, culture);
         var total = items.Sum(i => i.MontoCompromiso);
+        var logo = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Assets", "Reports", "logoLeft.jpeg"));
 
         return Document.Create(container =>
         {
@@ -52,7 +53,7 @@ public static class ReporteRelacionCompromisoPdfGenerator
                 page.Margin(14);
                 page.DefaultTextStyle(style => style.FontSize(7f));
 
-                page.Header().Element(e => Encabezado(e, subtitulo, entidad));
+                page.Header().Element(e => Encabezado(e, subtitulo, entidad, logo));
                 page.Content().PaddingTop(6).Column(col =>
                 {
                     col.Item().Element(e => Tabla(e, items, culture));
@@ -67,16 +68,21 @@ public static class ReporteRelacionCompromisoPdfGenerator
     // Encabezado
     // ------------------------------------------------------------------------
 
-    private static void Encabezado(IContainer container, string subtitulo, string entidad)
+    private static void Encabezado(IContainer container, string subtitulo, string entidad, byte[] logo)
     {
         container.Column(col =>
         {
-            col.Item().AlignCenter().Text(Titulo).Bold().FontSize(11);
-
-            if (!string.IsNullOrEmpty(subtitulo))
+            col.Item().MinHeight(48).Row(row =>
             {
-                col.Item().AlignCenter().Text(subtitulo).FontSize(8);
-            }
+                row.ConstantItem(95).Height(44).AlignMiddle().Image(logo).FitArea();
+                row.RelativeItem().PaddingHorizontal(8).AlignMiddle().Column(titulo =>
+                {
+                    titulo.Item().AlignCenter().Text(Titulo).Bold().FontSize(11);
+                    if (!string.IsNullOrEmpty(subtitulo))
+                        titulo.Item().AlignCenter().Text(subtitulo).FontSize(8);
+                });
+                row.ConstantItem(95).Height(44);
+            });
 
             // Donde el reporte legado ponia el membrete de SIS_MEMBRETE. Si no se
             // pudo resolver no se imprime una linea vacia.

@@ -462,7 +462,8 @@ public record BmMovimientoCreateRequest(
     int CodigoSolMovBien,
     string Extra1,
     string Extra2,
-    string Extra3
+    string Extra3,
+    int UsuarioId = 0
 );
 
 public record BmSolicitudMovimientoFilterRequest(
@@ -491,7 +492,7 @@ public record BmSolicitudMovimientoCreateRequest(
     string Extra3
 );
 
-public record BmSolicitudMovimientoAprobarRequest(int CodigoSolMovBien);
+public record BmSolicitudMovimientoAprobarRequest(int CodigoSolMovBien, int UsuarioId = 0);
 
 public record BmProcesoMasivoRequest(
     int CodigoIcp,
@@ -503,7 +504,8 @@ public record BmProcesoMasivoRequest(
     int ConceptoMovId,
     DateTime? FechaMovimiento,
     int UsuarioId,
-    string Observacion
+    string Observacion,
+    string BienesCsv = ""
 );
 
 public record BmProcesoMasivoResponse(
@@ -550,7 +552,7 @@ public record BmSolicitudMovimientoResponse(
     string NotaIncidencia
 );
 
-public record BmReportePlacaRequest(string NumeroPlaca);
+public record BmReportePlacaRequest(string? NumeroPlaca, int CodigoIcp = 0);
 
 public record BmReporteLoteRequest(string NumeroLote);
 
@@ -688,6 +690,11 @@ internal static class BmDb
     public static object DbValue(string? value)
     {
         return string.IsNullOrWhiteSpace(value) ? DBNull.Value : value;
+    }
+
+    public static object DbValue(int? value)
+    {
+        return value.HasValue ? value.Value : DBNull.Value;
     }
 
     public static object DbValue(DateTime? value)

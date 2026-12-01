@@ -80,6 +80,7 @@ public class BmSolMovBienesController(ConnectionDB connectionDB, IConfiguration 
         if (openError is not null) return Ok(BmDb.InvalidList<BmSolicitudMovimientoResponse>(openError));
 
         using var cmd = BmDb.StoredProcedure("BM.SP_BM_SOL_MOV_APR", cn);
+        cmd.Parameters.Add("p_UsuarioId", OracleDbType.Int32).Value = BmDb.DbValue(request.UsuarioId > 0 ? request.UsuarioId : (int?)null);
         cmd.Parameters.Add("p_CodigoEmpresa", OracleDbType.Int32).Value = empresa;
         cmd.Parameters.Add("p_CodigoSolMovBien", OracleDbType.Int32).Value = request.CodigoSolMovBien;
         cmd.Parameters.Add("p_ResultSet", OracleDbType.RefCursor, ParameterDirection.Output);

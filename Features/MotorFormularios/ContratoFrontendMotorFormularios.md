@@ -663,3 +663,9 @@ Entradas: `PROVEEDORES` MULTI_SELECT opcional, `FECHA_DESDE` y `FECHA_HASTA` obl
 La ruta `/apps/mfo/reporte/REP_REL_COP` reutiliza el visor integrado. El reporte conserva presupuesto/compromiso/ICP/PUC como clave y muestra montos netos de compromisos, ordenes y cheques sin multiplicarlos por hijos. La semilla configura 10000 filas base/hijas y 240 segundos; superar el limite devuelve ERROR y solicita refinar filtros, sin PDF parcial. Los permisos se asignan mediante la administracion existente, sin acceso general implicito.
 
 Contrato completo: [ReporteRelacionCompOpPagos](../ReporteRelacionCompOpPagos/ContratoFrontendReporteRelacionCompOpPagos.md). La existencia de la semilla en el repositorio no implica que este instalada en Oracle.
+
+## R29 Precompromiso presupuestario
+
+Ejecutor `REPORTE_PRECOMP_PDF`, alias `REP_PRECOMP`, ruta `/apps/mfo/reporte/REP_PRECOMP`. Semilla `Sql/24_MFO_SEMILLA_PRECOMP.sql <codigo_empresa>` con presupuesto obligatorio, número de solicitud opcional y firma 0/1 (defecto 0). Empresa y usuario son de origen SISTEMA. El reporte usa ADM_SOL_COMPROMISO, no reemplaza el documento de la ficha ADM_SOLICITUDES y conserva las fórmulas del RDF por decisión del usuario.
+
+Requiere instalar el SP ADM.SP_REP_PRECOMP_GET antes de sembrar/publicar. En esta entrega el usuario autorizó omitir POAM provisionalmente, con aviso visible por solicitud; no depende de PRE_METAS. El frontend y el visor existentes se reutilizan sin modificar la página genérica. Permisos VER/EXPORTAR y del reporte se conceden por la administración MFO. Contrato y límites: `Features/ReportePreCompromiso/ContratoFrontendReportePreCompromiso.md`.

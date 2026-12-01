@@ -30,11 +30,27 @@ BEGIN
        );
 
     OPEN p_ResultSet FOR
-        SELECT *
-          FROM (
-                SELECT X.*, ROWNUM RN
-                  FROM (
-                        SELECT B.CODIGO_BIEN,
+        WITH PAGINA AS (
+            SELECT /*+ MATERIALIZE */ CODIGO_BIEN, RN
+              FROM (
+                  SELECT X.CODIGO_BIEN, ROWNUM RN
+                    FROM (
+                        SELECT B.CODIGO_BIEN
+                          FROM BM.BM_BIENES B
+                          JOIN BM.BM_ARTICULOS A ON A.CODIGO_ARTICULO = B.CODIGO_ARTICULO
+                         WHERE B.CODIGO_EMPRESA = p_CodigoEmpresa
+               AND (p_SearchText IS NULL
+                    OR TO_CHAR(B.CODIGO_BIEN) LIKE '%' || TRIM(p_SearchText) || '%'
+                    OR UPPER(B.NUMERO_PLACA) LIKE '%' || UPPER(p_SearchText) || '%'
+                    OR UPPER(A.DENOMINACION) LIKE '%' || UPPER(p_SearchText) || '%'
+                    OR UPPER(NVL(B.NUMERO_LOTE, '')) LIKE '%' || UPPER(p_SearchText) || '%')
+                         ORDER BY B.NUMERO_PLACA, B.CODIGO_BIEN
+                    ) X
+                   WHERE ROWNUM <= v_ToRow
+              )
+             WHERE RN >= v_FromRow
+        )
+        SELECT B.CODIGO_BIEN,
                                B.CODIGO_ARTICULO,
                                A.DENOMINACION ARTICULO,
                                B.NUMERO_PLACA,
@@ -55,29 +71,20 @@ BEGIN
                                V.SERVICIO,
                                V.RESPONSABLE_BIEN,
                                V.UNIDAD_TRABAJO,
-                               UPPER(B.CODIGO_BIEN || ' ' || B.NUMERO_PLACA || ' ' || A.DENOMINACION || ' ' || NVL(B.NUMERO_LOTE, '')) SEARCH_TEXT
-                          FROM BM.BM_BIENES B,
-                               BM.BM_ARTICULOS A,
-                               BM.BM_DESCRIPTIVAS O,
-                               BM.BM_DESCRIPTIVAS TI,
-                               BM.BM_V_BM1 V
-                         WHERE B.CODIGO_ARTICULO = A.CODIGO_ARTICULO
-                           AND O.DESCRIPCION_ID(+) = B.ORIGEN_ID
-                           AND TI.DESCRIPCION_ID(+) = B.TIPO_IMPUESTO_ID
-                           AND V.CODIGO_BIEN(+) = B.CODIGO_BIEN
-                           AND B.CODIGO_EMPRESA = p_CodigoEmpresa
-                           AND (
-                                p_SearchText IS NULL
-                                OR TO_CHAR(B.CODIGO_BIEN) LIKE '%' || TRIM(p_SearchText) || '%'
-                                OR UPPER(B.NUMERO_PLACA) LIKE '%' || UPPER(p_SearchText) || '%'
-                                OR UPPER(A.DENOMINACION) LIKE '%' || UPPER(p_SearchText) || '%'
-                                OR UPPER(NVL(B.NUMERO_LOTE, '')) LIKE '%' || UPPER(p_SearchText) || '%'
-                           )
-                         ORDER BY B.NUMERO_PLACA
-                       ) X
-                 WHERE ROWNUM <= v_ToRow
-               )
-         WHERE RN >= v_FromRow;
+                               UPPER(B.CODIGO_BIEN || ' ' || B.NUMERO_PLACA || ' ' || A.DENOMINACION || ' ' || NVL(B.NUMERO_LOTE, '')) SEARCH_TEXT,
+                               PG.RN
+          FROM PAGINA PG
+          JOIN BM.BM_BIENES B ON B.CODIGO_BIEN = PG.CODIGO_BIEN
+                            AND B.CODIGO_EMPRESA = p_CodigoEmpresa
+          JOIN BM.BM_ARTICULOS A ON A.CODIGO_ARTICULO = B.CODIGO_ARTICULO
+          LEFT JOIN BM.BM_DESCRIPTIVAS O ON O.DESCRIPCION_ID = B.ORIGEN_ID
+          LEFT JOIN BM.BM_DESCRIPTIVAS TI ON TI.DESCRIPCION_ID = B.TIPO_IMPUESTO_ID
+          LEFT JOIN (
+              SELECT V.* FROM BM.BM_V_BM1 V
+               WHERE V.CODIGO_EMPRESA = p_CodigoEmpresa
+                 AND V.CODIGO_BIEN IN (SELECT CODIGO_BIEN FROM PAGINA)
+          ) V ON V.CODIGO_BIEN = B.CODIGO_BIEN
+         ORDER BY PG.RN;
 
     p_Message := 'success';
 EXCEPTION
@@ -444,9 +451,14 @@ IS
     V_PLACA VARCHAR2(20);
     V_NUMBER_NEXT VARCHAR2(10);
 BEGIN
-    SELECT LPAD(COUNT(*) + 1, 5, '0')
+    SELECT TO_CHAR(NVL(MAX(TO_NUMBER(SUBSTR(NUMERO_PLACA, -5))), 0) + 1, 'FM00000')
       INTO V_NUMBER_NEXT
-      FROM BM.BM_BIENES;
+      FROM BM.BM_BIENES
+     WHERE REGEXP_LIKE(NUMERO_PLACA, '-[0-9]{5}$');
+
+    IF LENGTH(V_NUMBER_NEXT) <> 5 OR INSTR(V_NUMBER_NEXT, '#') > 0 THEN
+        RETURN NULL;
+    END IF;
 
     BEGIN
         SELECT A.CODIGO_GRUPO || '-' || A.CODIGO_NIVEL1 || '-' ||
@@ -483,6 +495,7 @@ CREATE OR REPLACE PROCEDURE BM.SP_BM_BIEN_INS (
     p_NumeroFactura IN VARCHAR2,
     p_FechaFactura IN DATE,
     p_TipoImpuestoId IN NUMBER,
+    p_UsuarioId IN NUMBER,
     p_Cantidad IN NUMBER,
     p_CodigoDirBien IN NUMBER,
     p_ResultSet OUT SYS_REFCURSOR,
@@ -499,6 +512,16 @@ CREATE OR REPLACE PROCEDURE BM.SP_BM_BIEN_INS (
     v_CodigoMovBien NUMBER;
     v_SessionId VARCHAR2(24);
 BEGIN
+    -- Orden comun para evitar colisiones con escritores legacy MAX + 1.
+    LOCK TABLE BM.BM_BIENES IN EXCLUSIVE MODE;
+    LOCK TABLE BM.BM_MOV_BIENES IN EXCLUSIVE MODE;
+    LOCK TABLE BM.BM_SOL_MOV_BIENES IN EXCLUSIVE MODE;
+    IF NVL(p_UsuarioId, 0) <= 0 THEN
+        RAISE_APPLICATION_ERROR(-20003, 'Debe indicar el usuario de la operacion.');
+    END IF;
+    IF p_NumeroPlaca IS NOT NULL OR p_NumeroLote IS NOT NULL THEN
+        RAISE_APPLICATION_ERROR(-20001, 'Placa y lote se generan automaticamente.');
+    END IF;
     v_Cantidad := NVL(p_Cantidad, 0);
     IF v_Cantidad <= 0 THEN
         v_Cantidad := 1;
@@ -508,6 +531,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'Debe asignar una ubicacion inicial.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -521,6 +545,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'La ubicacion inicial no existe.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -529,6 +554,7 @@ BEGIN
           INTO v_ConceptoMovId
           FROM BM.BM_DESCRIPTIVAS
          WHERE CODIGO_EMPRESA = p_CodigoEmpresa
+           AND TITULO_ID = 4
            AND CODIGO = '03'
            AND ROWNUM = 1;
     EXCEPTION
@@ -536,7 +562,8 @@ BEGIN
             p_TotalRecords := 0;
             p_Message := 'No existe el concepto de insercion de bienes.';
             OPEN p_ResultSet FOR SELECT NULL CODIGO_BIEN FROM DUAL WHERE 1 = 0;
-            RETURN;
+            ROLLBACK;
+        RETURN;
     END;
 
     IF p_NumeroLote IS NULL THEN
@@ -564,7 +591,8 @@ BEGIN
             p_TotalRecords := 0;
             p_Message := 'No se pudo generar el numero de placa.';
             OPEN p_ResultSet FOR SELECT NULL CODIGO_BIEN FROM DUAL WHERE 1 = 0;
-            RETURN;
+            ROLLBACK;
+        RETURN;
         END IF;
 
         SELECT COUNT(1)
@@ -578,7 +606,8 @@ BEGIN
             p_TotalRecords := 0;
             p_Message := 'La placa ya existe para la empresa.';
             OPEN p_ResultSet FOR SELECT NULL CODIGO_BIEN FROM DUAL WHERE 1 = 0;
-            RETURN;
+            ROLLBACK;
+        RETURN;
         END IF;
 
         SELECT COUNT(1)
@@ -592,7 +621,8 @@ BEGIN
             p_TotalRecords := 0;
             p_Message := 'La placa se encuentra en cuarentena.';
             OPEN p_ResultSet FOR SELECT NULL CODIGO_BIEN FROM DUAL WHERE 1 = 0;
-            RETURN;
+            ROLLBACK;
+        RETURN;
         END IF;
 
         IF NVL(p_CodigoBien, 0) > 0 AND v_Cantidad = 1 THEN
@@ -620,6 +650,7 @@ BEGIN
             NUMERO_LOTE,
             VALOR_INICIAL,
             VALOR_ACTUAL,
+            USUARIO_INS,
             FECHA_INS,
             CODIGO_EMPRESA,
             NUMERO_FACTURA,
@@ -638,6 +669,7 @@ BEGIN
             v_NumeroLote,
             p_ValorInicial,
             p_ValorActual,
+            p_UsuarioId,
             SYSDATE,
             p_CodigoEmpresa,
             p_NumeroFactura,
@@ -661,7 +693,7 @@ BEGIN
             'I',
             TRUNC(SYSDATE),
             p_CodigoDirBien,
-            NULL,
+            p_UsuarioId,
             SYSDATE,
             p_CodigoEmpresa,
             v_ConceptoMovId
