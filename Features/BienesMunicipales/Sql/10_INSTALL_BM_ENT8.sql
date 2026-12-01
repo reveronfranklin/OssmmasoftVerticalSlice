@@ -47,7 +47,8 @@ CREATE OR REPLACE PROCEDURE BM.SP_BM_REP_FICHA (
     p_NumeroPlaca IN VARCHAR2,
     p_ResultSet OUT SYS_REFCURSOR,
     p_Message OUT VARCHAR2,
-    p_TotalRecords OUT NUMBER
+    p_TotalRecords OUT NUMBER,
+    p_CodigoIcp IN NUMBER DEFAULT 0
 ) AS
     v_CodigoBien NUMBER;
 BEGIN
@@ -55,7 +56,21 @@ BEGIN
       INTO v_CodigoBien
       FROM BM.BM_BIENES
      WHERE CODIGO_EMPRESA = p_CodigoEmpresa
-       AND NUMERO_PLACA = p_NumeroPlaca;
+       AND NUMERO_PLACA = TRIM(p_NumeroPlaca)
+       AND (NVL(p_CodigoIcp, 0) = 0 OR EXISTS (
+           SELECT 1
+             FROM BM.BM_MOV_BIENES IM
+             JOIN BM.BM_DIR_BIEN IDR
+               ON IDR.CODIGO_DIR_BIEN = IM.CODIGO_DIR_BIEN
+              AND IDR.CODIGO_EMPRESA = IM.CODIGO_EMPRESA
+            WHERE IM.CODIGO_EMPRESA = BM_BIENES.CODIGO_EMPRESA
+              AND IM.CODIGO_BIEN = BM_BIENES.CODIGO_BIEN
+              AND IDR.CODIGO_ICP = p_CodigoIcp
+              AND IM.CODIGO_MOV_BIEN = (
+                  SELECT MAX(IX.CODIGO_MOV_BIEN)
+                    FROM BM.BM_MOV_BIENES IX
+                   WHERE IX.CODIGO_EMPRESA = IM.CODIGO_EMPRESA
+                     AND IX.CODIGO_BIEN = IM.CODIGO_BIEN)));
 
     OPEN p_ResultSet FOR
         SELECT 'BIEN' SECCION,
@@ -80,7 +95,8 @@ BEGIN
                F.FOTO OBSERVACION
           FROM BM.BM_BIENES_FOTO F
          WHERE F.CODIGO_EMPRESA = p_CodigoEmpresa
-           AND F.NUMERO_PLACA = p_NumeroPlaca
+           AND F.NUMERO_PLACA = TRIM(p_NumeroPlaca)
+           AND v_CodigoBien IS NOT NULL
         UNION ALL
         SELECT 'DETALLE' SECCION,
                T.DESCRIPCION REFERENCIA,
@@ -218,6 +234,7 @@ BEGIN
         SELECT M.CODIGO_MOV_BIEN,
                M.CODIGO_BIEN,
                B.NUMERO_PLACA,
+               B.NUMERO_PLACA NRO_PLACA,
                A.DENOMINACION ARTICULO,
                M.TIPO_MOVIMIENTO,
                TM.DESCRIPCION TIPO_MOVIMIENTO_DESC,

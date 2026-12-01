@@ -1,3 +1,4 @@
+using OssmmasoftVerticalSlice.Features.ReportePreCompromiso;
 using OssmmasoftVerticalSlice.ContextDB;
 using OssmmasoftVerticalSlice.Features.BienesMunicipales;
 using OssmmasoftVerticalSlice.Features.ReporteBm1;
@@ -120,7 +121,8 @@ public static class MfoRegistroReportes
             // contra el catalogo PRE_PRESUPUESTO, porque no existe -ni se
             // invento- un "presupuesto activo" en configuracion.
             ["REPORTE_REL_COMPROMISO_PDF"] = EjecutarReporteRelCompromisoPdf,
-            ["REPORTE_REL_COP_PDF"] = EjecutarReporteRelCopPdf
+            ["REPORTE_REL_COP_PDF"] = EjecutarReporteRelCopPdf,
+            ["REPORTE_PRECOMP_PDF"] = EjecutarReportePrecompPdf
         };
 
     public static bool EstaRegistrado(string? clave)
@@ -604,6 +606,28 @@ public static class MfoRegistroReportes
             items.Count,
             resultado,
             mensaje);
+    }
+
+    private static async Task<MfoResultadoEjecucion> EjecutarReportePrecompPdf(MfoContextoEjecucion contexto)
+    {
+        var usuario = contexto.Param("Usuario")?.Texto;
+        if (string.IsNullOrWhiteSpace(usuario)) return MfoResultadoEjecucion.Error("No se pudo resolver el usuario de impresion.");
+        var presupuesto = contexto.Param("CodigoPresupuesto")?.Numero ?? 0;
+        var firma = contexto.Param("Firma")?.Numero ?? 0;
+        if (presupuesto <= 0 || presupuesto > int.MaxValue || presupuesto != decimal.Truncate(presupuesto))
+            return MfoResultadoEjecucion.Error("Indique un presupuesto entero positivo.");
+        if (firma is not (0 or 1)) return MfoResultadoEjecucion.Error("Firma debe ser 0 o 1.");
+        var query = new ReportePreCompromisoQuery((int)presupuesto,
+            contexto.Param("NumeroSolicitud")?.Texto, (int)firma);
+        var datos = await new ReportePreCompromisoHandler(contexto.Conexiones, contexto.Config)
+            .HandleAsync(query, contexto.Cancelacion, maxFilas: contexto.Reporte.MaxFilas ?? 5000);
+        if (!datos.IsValid || datos.Data is null) return MfoResultadoEjecucion.Error(datos.Message);
+        if (datos.Data.Count == 0) return MfoResultadoEjecucion.Vacio("No hay precompromisos con esos parametros.");
+        var bytes = ReportePreCompromisoPdf.Generate(datos.Data, ReportPrintContext.Create(usuario), contexto.Ambiente);
+        var aviso = datos.Data.Any(d => d.PoamPendiente)
+            ? "POAM omitido provisionalmente: fuente de metas pendiente de aclaracion. El PDF identifica las solicitudes afectadas."
+            : string.Empty;
+        return new(bytes, "Precompromisos.pdf", datos.Data.Count, "OK", aviso);
     }
 
     private static async Task<MfoResultadoEjecucion> EjecutarReporteRelCopPdf(MfoContextoEjecucion contexto)

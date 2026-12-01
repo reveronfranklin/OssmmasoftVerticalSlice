@@ -175,3 +175,31 @@ Response `data[]`:
   "notaIncidencia": "Traslado solicitado"
 }
 ```
+
+## Correccion de movimientos REQ 09 (2026-11-25)
+
+Instalar `Sql/21_FIX_BM_ING_MOV_MAS.sql` junto con backend/frontend actualizados.
+
+- `POST /api/BmMovBienes/Create` agrega `usuarioId` positivo desde la sesion.
+  `codigoSolMovBien` debe ser 0; las solicitudes se procesan por `Aprobar`.
+- `POST /api/BmSolMovBienes/Create` exige `usuarioSolicita` positivo desde sesion.
+- `POST /api/BmSolMovBienes/Aprobar` recibe, por ejemplo,
+  `{ "codigoSolMovBien": 20, "usuarioId": 1 }`.
+- El concepto se valida por empresa y titulo 4; aprobar revalida tambien destino.
+- El estado vigente se determina por mayor `CODIGO_MOV_BIEN`, consistente con
+  BM1, incluso cuando se registra un movimiento con fecha anterior.
+- Crear/aprobar registra `USUARIO_INS` en el movimiento; aprobar registra
+  `USUARIO_UPD` en la solicitud. La aprobacion se protege contra concurrencia.
+
+Se mantiene `ResultDto<List<...>>` con `isValid`, `message`, `data`, `page`,
+`totalPage`, `cantidadRegistros`; no cambian rutas de consulta ni paginacion.
+Un usuario ausente, concepto invalido o solicitud ya aprobada retorna
+`isValid: false` con motivo en `message`.
+
+### Consultas verificadas en QA
+
+Aplicar `Sql/22_FIX_BM_MOV_LECTURAS.sql` para que las consultas de movimientos
+y solicitudes incluyan `nroPlaca`, esperado por el backend. El historial
+`POST /api/BmMovBienes/GetByBien` devuelve primero el mayor `codigoMovBien`;
+la ficha usa esa primera fila para mostrar el estado actual. Esto se conserva
+cuando una desincorporacion o reincorporacion tiene fecha anterior.

@@ -42,6 +42,7 @@ public class BmMovBienesController(ConnectionDB connectionDB, IConfiguration con
         if (openError is not null) return Ok(BmDb.InvalidList<BmMovimientoResponse>(openError));
 
         using var cmd = BmDb.StoredProcedure("BM.SP_BM_MOV_INS", cn);
+        cmd.Parameters.Add("p_UsuarioId", OracleDbType.Int32).Value = BmDb.DbValue(request.UsuarioId > 0 ? request.UsuarioId : (int?)null);
         cmd.Parameters.Add("p_CodigoEmpresa", OracleDbType.Int32).Value = empresa;
         cmd.Parameters.Add("p_CodigoBien", OracleDbType.Int32).Value = request.CodigoBien;
         cmd.Parameters.Add("p_TipoMovimiento", OracleDbType.Varchar2).Value = BmDb.DbValue(request.TipoMovimiento);

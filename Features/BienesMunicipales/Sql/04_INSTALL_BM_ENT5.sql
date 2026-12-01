@@ -47,7 +47,7 @@ BEGIN
            AND CM.DESCRIPCION_ID(+) = M.CONCEPTO_MOV_ID
            AND M.CODIGO_EMPRESA = p_CodigoEmpresa
            AND M.CODIGO_BIEN = p_CodigoBien
-         ORDER BY M.FECHA_MOVIMIENTO DESC, M.CODIGO_MOV_BIEN DESC;
+         ORDER BY M.CODIGO_MOV_BIEN DESC;
 
     p_Message := 'success';
 EXCEPTION
@@ -59,6 +59,7 @@ END;
 /
 
 CREATE OR REPLACE PROCEDURE BM.SP_BM_MOV_INS (
+    p_UsuarioId IN NUMBER,
     p_CodigoEmpresa IN NUMBER,
     p_CodigoBien IN NUMBER,
     p_TipoMovimiento IN VARCHAR2,
@@ -78,12 +79,31 @@ CREATE OR REPLACE PROCEDURE BM.SP_BM_MOV_INS (
     v_TipoUlt BM.BM_MOV_BIENES.TIPO_MOVIMIENTO%TYPE;
     v_Tipo VARCHAR2(1);
 BEGIN
+    -- Orden comun para evitar colisiones con escritores legacy MAX + 1.
+    LOCK TABLE BM.BM_BIENES IN EXCLUSIVE MODE;
+    LOCK TABLE BM.BM_MOV_BIENES IN EXCLUSIVE MODE;
+    LOCK TABLE BM.BM_SOL_MOV_BIENES IN EXCLUSIVE MODE;
+    IF NVL(p_UsuarioId, 0) <= 0 THEN
+        RAISE_APPLICATION_ERROR(-20003, 'Debe indicar el usuario de la operacion.');
+    END IF;
+    SELECT COUNT(1) INTO v_Existe
+      FROM BM.BM_DESCRIPTIVAS
+     WHERE CODIGO_EMPRESA = p_CodigoEmpresa AND TITULO_ID = 4
+       AND DESCRIPCION_ID = p_ConceptoMovId;
+    IF v_Existe = 0 THEN
+        RAISE_APPLICATION_ERROR(-20004, 'El concepto no pertenece al catalogo de movimientos.');
+    END IF;
+
+    IF NVL(p_CodigoSolMovBien, 0) <> 0 THEN
+        RAISE_APPLICATION_ERROR(-20005, 'Use Aprobar para generar movimientos desde solicitudes.');
+    END IF;
     v_Tipo := UPPER(SUBSTR(p_TipoMovimiento, 1, 1));
 
-    IF v_Tipo NOT IN ('T', 'D', 'R') THEN
+    IF v_Tipo IS NULL OR v_Tipo NOT IN ('T', 'D', 'R') THEN
         p_TotalRecords := 0;
         p_Message := 'Tipo de movimiento no permitido.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -91,6 +111,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'Debe indicar la fecha del movimiento.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -98,6 +119,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'Debe indicar la ubicacion.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -105,6 +127,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'Debe indicar el concepto del movimiento.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -118,6 +141,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'El bien no existe.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -131,6 +155,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'La ubicacion no existe.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -142,7 +167,7 @@ BEGIN
                   FROM BM.BM_MOV_BIENES
                  WHERE CODIGO_EMPRESA = p_CodigoEmpresa
                    AND CODIGO_BIEN = p_CodigoBien
-                 ORDER BY FECHA_MOVIMIENTO DESC, CODIGO_MOV_BIEN DESC
+                 ORDER BY CODIGO_MOV_BIEN DESC
                )
          WHERE ROWNUM = 1;
     EXCEPTION
@@ -154,6 +179,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'El bien tiene un movimiento final y no admite nuevos movimientos.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -161,6 +187,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'Solo se permite reincorporar bienes con ultimo movimiento final.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -177,6 +204,7 @@ BEGIN
         EXTRA1,
         EXTRA2,
         EXTRA3,
+        USUARIO_INS,
         FECHA_INS,
         CODIGO_EMPRESA,
         CONCEPTO_MOV_ID,
@@ -190,6 +218,7 @@ BEGIN
         p_Extra1,
         p_Extra2,
         p_Extra3,
+        p_UsuarioId,
         SYSDATE,
         p_CodigoEmpresa,
         p_ConceptoMovId,
@@ -339,19 +368,36 @@ CREATE OR REPLACE PROCEDURE BM.SP_BM_SOL_MOV_INS (
     v_Tipo VARCHAR2(1);
     v_NumeroSolicitud VARCHAR2(50);
 BEGIN
+    -- Orden comun para evitar colisiones con escritores legacy MAX + 1.
+    LOCK TABLE BM.BM_BIENES IN EXCLUSIVE MODE;
+    LOCK TABLE BM.BM_MOV_BIENES IN EXCLUSIVE MODE;
+    LOCK TABLE BM.BM_SOL_MOV_BIENES IN EXCLUSIVE MODE;
+    IF NVL(p_UsuarioSolicita, 0) <= 0 THEN
+        RAISE_APPLICATION_ERROR(-20003, 'Debe indicar el usuario de la operacion.');
+    END IF;
+    SELECT COUNT(1) INTO v_Existe
+      FROM BM.BM_DESCRIPTIVAS
+     WHERE CODIGO_EMPRESA = p_CodigoEmpresa AND TITULO_ID = 4
+       AND DESCRIPCION_ID = p_ConceptoMovId;
+    IF v_Existe = 0 THEN
+        RAISE_APPLICATION_ERROR(-20004, 'El concepto no pertenece al catalogo de movimientos.');
+    END IF;
+
     v_Tipo := UPPER(SUBSTR(p_TipoMovimiento, 1, 1));
 
     IF NVL(p_CodigoBien, 0) = 0 THEN
         p_TotalRecords := 0;
         p_Message := 'Debe indicar el bien.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
-    IF v_Tipo NOT IN ('T', 'D', 'R') THEN
+    IF v_Tipo IS NULL OR v_Tipo NOT IN ('T', 'D', 'R') THEN
         p_TotalRecords := 0;
         p_Message := 'Tipo de movimiento no permitido para solicitud.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -359,6 +405,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'Debe indicar la fecha del movimiento.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -366,6 +413,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'Debe indicar la ubicacion.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -373,6 +421,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'Debe indicar el concepto del movimiento.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -386,6 +435,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'El bien no existe.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -399,6 +449,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'La ubicacion no existe.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -414,6 +465,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'Ya existe una solicitud pendiente para este bien y tipo de movimiento.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -518,6 +570,7 @@ END;
 /
 
 CREATE OR REPLACE PROCEDURE BM.SP_BM_SOL_MOV_APR (
+    p_UsuarioId IN NUMBER,
     p_CodigoEmpresa IN NUMBER,
     p_CodigoSolMovBien IN NUMBER,
     p_ResultSet OUT SYS_REFCURSOR,
@@ -525,6 +578,7 @@ CREATE OR REPLACE PROCEDURE BM.SP_BM_SOL_MOV_APR (
     p_TotalRecords OUT NUMBER
 ) AS
     v_CodigoMov NUMBER;
+    v_Existe NUMBER;
     v_CodigoBien NUMBER;
     v_Tipo BM.BM_SOL_MOV_BIENES.TIPO_MOVIMIENTO%TYPE;
     v_Fecha DATE;
@@ -535,20 +589,40 @@ CREATE OR REPLACE PROCEDURE BM.SP_BM_SOL_MOV_APR (
     v_Extra3 VARCHAR2(100);
     v_TipoUlt BM.BM_MOV_BIENES.TIPO_MOVIMIENTO%TYPE;
 BEGIN
+    -- Orden comun para evitar colisiones con escritores legacy MAX + 1.
+    LOCK TABLE BM.BM_BIENES IN EXCLUSIVE MODE;
+    LOCK TABLE BM.BM_MOV_BIENES IN EXCLUSIVE MODE;
+    LOCK TABLE BM.BM_SOL_MOV_BIENES IN EXCLUSIVE MODE;
+    IF NVL(p_UsuarioId, 0) <= 0 THEN
+        RAISE_APPLICATION_ERROR(-20003, 'Debe indicar el usuario de la operacion.');
+    END IF;
     SELECT CODIGO_BIEN, TIPO_MOVIMIENTO, FECHA_MOVIMIENTO, CODIGO_DIR_BIEN,
            CONCEPTO_MOV_ID, EXTRA1, EXTRA2, EXTRA3
       INTO v_CodigoBien, v_Tipo, v_Fecha, v_Dir, v_Concepto, v_Extra1, v_Extra2, v_Extra3
       FROM BM.BM_SOL_MOV_BIENES
      WHERE CODIGO_EMPRESA = p_CodigoEmpresa
        AND CODIGO_SOL_MOV_BIEN = p_CodigoSolMovBien
-       AND NVL(APROBADO, 0) = 0;
+       AND NVL(APROBADO, 0) = 0
+       FOR UPDATE;
 
+    SELECT COUNT(1) INTO v_Existe FROM BM.BM_DIR_BIEN
+     WHERE CODIGO_EMPRESA = p_CodigoEmpresa AND CODIGO_DIR_BIEN = v_Dir;
+    IF v_Existe = 0 THEN
+        RAISE_APPLICATION_ERROR(-20004, 'La ubicacion de la solicitud no existe.');
+    END IF;
+    SELECT COUNT(1) INTO v_Existe FROM BM.BM_DESCRIPTIVAS
+     WHERE CODIGO_EMPRESA = p_CodigoEmpresa AND TITULO_ID = 4
+       AND DESCRIPCION_ID = v_Concepto;
+    IF v_Existe = 0 THEN
+        RAISE_APPLICATION_ERROR(-20004, 'El concepto no pertenece al catalogo de movimientos.');
+    END IF;
     v_Tipo := UPPER(SUBSTR(v_Tipo, 1, 1));
 
-    IF v_Tipo NOT IN ('T', 'D', 'R') THEN
+    IF v_Tipo IS NULL OR v_Tipo NOT IN ('T', 'D', 'R') THEN
         p_TotalRecords := 0;
         p_Message := 'Tipo de movimiento no permitido para aprobacion.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -556,6 +630,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'La solicitud no tiene fecha de movimiento.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -563,6 +638,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'La solicitud no tiene ubicacion.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -570,6 +646,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'La solicitud no tiene concepto de movimiento.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -581,7 +658,7 @@ BEGIN
                   FROM BM.BM_MOV_BIENES
                  WHERE CODIGO_EMPRESA = p_CodigoEmpresa
                    AND CODIGO_BIEN = v_CodigoBien
-                 ORDER BY FECHA_MOVIMIENTO DESC, CODIGO_MOV_BIEN DESC
+                 ORDER BY CODIGO_MOV_BIEN DESC
                )
          WHERE ROWNUM = 1;
     EXCEPTION
@@ -593,6 +670,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'El bien tiene un movimiento final y no admite nuevos movimientos.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -600,6 +678,7 @@ BEGIN
         p_TotalRecords := 0;
         p_Message := 'Solo se permite reincorporar bienes con ultimo movimiento final.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;
+        ROLLBACK;
         RETURN;
     END IF;
 
@@ -609,16 +688,17 @@ BEGIN
 
     INSERT INTO BM.BM_MOV_BIENES (
         CODIGO_MOV_BIEN, CODIGO_BIEN, TIPO_MOVIMIENTO, FECHA_MOVIMIENTO,
-        CODIGO_DIR_BIEN, EXTRA1, EXTRA2, EXTRA3, FECHA_INS, CODIGO_EMPRESA,
+        CODIGO_DIR_BIEN, EXTRA1, EXTRA2, EXTRA3, USUARIO_INS, FECHA_INS, CODIGO_EMPRESA,
         CONCEPTO_MOV_ID, CODIGO_SOL_MOV_BIEN
     ) VALUES (
         v_CodigoMov, v_CodigoBien, v_Tipo, v_Fecha,
-        v_Dir, v_Extra1, v_Extra2, v_Extra3, SYSDATE, p_CodigoEmpresa,
+        v_Dir, v_Extra1, v_Extra2, v_Extra3, p_UsuarioId, SYSDATE, p_CodigoEmpresa,
         v_Concepto, p_CodigoSolMovBien
     );
 
     UPDATE BM.BM_SOL_MOV_BIENES
        SET APROBADO = 1,
+           USUARIO_UPD = p_UsuarioId,
            FECHA_UPD = SYSDATE,
            CODIGO_MOV_BIEN = v_CodigoMov
      WHERE CODIGO_EMPRESA = p_CodigoEmpresa
@@ -667,6 +747,7 @@ BEGIN
     p_Message := 'success';
 EXCEPTION
     WHEN NO_DATA_FOUND THEN
+        ROLLBACK;
         p_TotalRecords := 0;
         p_Message := 'Solicitud no encontrada o ya aprobada.';
         OPEN p_ResultSet FOR SELECT NULL CODIGO_SOL_MOV_BIEN FROM DUAL WHERE 1 = 0;

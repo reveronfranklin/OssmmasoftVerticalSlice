@@ -81,3 +81,56 @@ Aplicar `Sql/20_FIX_BMC_CONTEO_PLACA.sql` en BMC para actualizar `BMC.BM_P_CONTE
 La correccion afecta nuevos conteos. Los detalles existentes conservan su valor anterior y requieren revisar los datos y posibles duplicados antes de corregirlos.
 
 Verificacion en Oracle: crear un conteo, comprobar que la placa del detalle coincide con `NRO_PLACA` del bien y recibir esa placa en el mismo ICP y numero de conteo. Debe actualizar el detalle existente sin insertar otro registro.
+
+## REQ 09: incorporaciones, movimientos y masivos
+
+Actualizar BM con `Sql/21_FIX_BM_ING_MOV_MAS.sql` despues de los entregables
+2, 5 y 7. Desplegar en conjunto las nuevas versiones backend/frontend.
+Los scripts de instalacion originales tambien contienen las correcciones.
+No ejecutar instalaciones antiguas despues de la actualizacion.
+
+Pruebas funcionales pendientes en Oracle de prueba:
+
+1. Incorporar dos bienes: comprobar placas distintas, lote comun, concepto
+   de titulo 4/codigo 03 y usuario en bien/movimiento inicial.
+2. Intentar placa/lote manual y concepto de otro titulo: rechazo sin inserciones.
+3. Crear simultaneamente dos incorporaciones y un movimiento: sin IDs repetidos.
+4. Aprobar simultaneamente la misma solicitud desde dos sesiones: un solo
+   movimiento, una aprobacion exitosa y la otra rechazada como ya aprobada.
+5. Registrar una fecha anterior: comprobar que el estado coincide con BM1
+   por mayor codigo de movimiento.
+6. Previsualizar masivo, cambiar filtros: ejecutar queda deshabilitado hasta
+   consultar nuevamente. Agregar otro bien que coincida: no debe incluirse
+   en la ejecucion del lote anterior.
+7. Mover un bien despues del preview: ejecutar rechaza esa fila y conserva
+   los exitos del resto. Volver a ejecutar el mismo snapshot no duplica traslados.
+8. Provocar un error controlado por bien en el ambiente de prueba: comprobar
+   rollback del movimiento de esa fila, detalle rechazado y totales correctos.
+9. Validar lote grande, tiempos de espera por bloqueos y export de resultados.
+
+### Resultado funcional QA - 2026-11-25
+
+Ejecutadas 67 comprobaciones con datos controlados: todas aprobadas.
+Se cubrieron altas por cantidad y concurrentes, placa/lote automaticos,
+validaciones, edicion restringida, traslado, desincorporacion, reincorporacion,
+historial con fechas anteriores, solicitud duplicada, doble aprobacion
+simultanea y ejecucion parcial/completa de masivos.
+
+Se indujo un error de auditoria para un solo bien temporal, despues de insertar
+su movimiento: se comprobo que el savepoint elimina ese movimiento, conserva
+el otro exitoso y registra el rechazo. El trigger temporal `BM_QA_R09_DET_ERR`
+(17 caracteres) se retiro al finalizar. Los ocho bienes de la ultima ejecucion,
+sus movimientos, solicitudes, trazas de insercion y procesos masivos se limpiaron
+por identificadores y marcas exclusivos del ensayo.
+
+La prueba descubrio consultas instaladas sin `NRO_PLACA`. Instalar tambien
+`Sql/22_FIX_BM_MOV_LECTURAS.sql` despues del script 21: sincroniza los cursores
+de `SP_BM_MOV_GET_BIEN`, `SP_BM_SOL_MOV_GET` y `SP_BM_PROC_MAS_PRE` con el backend.
+El historial devuelve primero el mayor `CODIGO_MOV_BIEN`, usado por la ficha
+para mostrar el estado actual. No es necesario republicar backend/frontend
+para este complemento de consultas.
+
+Evidencia reproducible en el workspace: `output/req09-pruebas/Functional.cs`
+y `output/req09-pruebas/resultado.json`. Es un ejecutor QA con conexion y empresa
+validadas; crea y retira exclusivamente fixtures marcados. La aceptacion del
+usuario sigue correspondiendo a reglas, permisos y uso operativo del negocio.

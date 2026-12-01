@@ -3,14 +3,29 @@ CREATE OR REPLACE PROCEDURE BM.SP_BM_REP_PLACA (
     p_NumeroPlaca IN VARCHAR2,
     p_ResultSet OUT SYS_REFCURSOR,
     p_Message OUT VARCHAR2,
-    p_TotalRecords OUT NUMBER
+    p_TotalRecords OUT NUMBER,
+    p_CodigoIcp IN NUMBER DEFAULT 0
 ) AS
 BEGIN
     SELECT COUNT(1)
       INTO p_TotalRecords
       FROM BM.BM_BIENES
      WHERE CODIGO_EMPRESA = p_CodigoEmpresa
-       AND NUMERO_PLACA = p_NumeroPlaca;
+       AND NUMERO_PLACA = TRIM(p_NumeroPlaca)
+       AND (NVL(p_CodigoIcp, 0) = 0 OR EXISTS (
+           SELECT 1
+             FROM BM.BM_MOV_BIENES IM
+             JOIN BM.BM_DIR_BIEN IDR
+               ON IDR.CODIGO_DIR_BIEN = IM.CODIGO_DIR_BIEN
+              AND IDR.CODIGO_EMPRESA = IM.CODIGO_EMPRESA
+            WHERE IM.CODIGO_EMPRESA = BM_BIENES.CODIGO_EMPRESA
+              AND IM.CODIGO_BIEN = BM_BIENES.CODIGO_BIEN
+              AND IDR.CODIGO_ICP = p_CodigoIcp
+              AND IM.CODIGO_MOV_BIEN = (
+                  SELECT MAX(IX.CODIGO_MOV_BIEN)
+                    FROM BM.BM_MOV_BIENES IX
+                   WHERE IX.CODIGO_EMPRESA = IM.CODIGO_EMPRESA
+                     AND IX.CODIGO_BIEN = IM.CODIGO_BIEN)));
 
     OPEN p_ResultSet FOR
         SELECT B.CODIGO_BIEN,
@@ -46,7 +61,21 @@ BEGIN
           LEFT JOIN PRE.PRE_INDICE_CAT_PRG P
             ON P.CODIGO_ICP = D.CODIGO_ICP
          WHERE B.CODIGO_EMPRESA = p_CodigoEmpresa
-           AND B.NUMERO_PLACA = p_NumeroPlaca;
+           AND B.NUMERO_PLACA = TRIM(p_NumeroPlaca)
+       AND (NVL(p_CodigoIcp, 0) = 0 OR EXISTS (
+           SELECT 1
+             FROM BM.BM_MOV_BIENES IM
+             JOIN BM.BM_DIR_BIEN IDR
+               ON IDR.CODIGO_DIR_BIEN = IM.CODIGO_DIR_BIEN
+              AND IDR.CODIGO_EMPRESA = IM.CODIGO_EMPRESA
+            WHERE IM.CODIGO_EMPRESA = B.CODIGO_EMPRESA
+              AND IM.CODIGO_BIEN = B.CODIGO_BIEN
+              AND IDR.CODIGO_ICP = p_CodigoIcp
+              AND IM.CODIGO_MOV_BIEN = (
+                  SELECT MAX(IX.CODIGO_MOV_BIEN)
+                    FROM BM.BM_MOV_BIENES IX
+                   WHERE IX.CODIGO_EMPRESA = IM.CODIGO_EMPRESA
+                     AND IX.CODIGO_BIEN = IM.CODIGO_BIEN)));
 
     p_Message := 'success';
 EXCEPTION

@@ -113,6 +113,7 @@ public class BmBienesController(ConnectionDB connectionDB, IConfiguration config
         cmd.Parameters.Add("p_TipoImpuestoId", OracleDbType.Int32).Value = request.TipoImpuestoId == 0 ? DBNull.Value : request.TipoImpuestoId;
         if (procedureName.EndsWith("_INS", StringComparison.OrdinalIgnoreCase))
         {
+            cmd.Parameters.Add("p_UsuarioId", OracleDbType.Int32).Value = BmDb.DbValue(request.UsuarioId > 0 ? request.UsuarioId : (int?)null);
             cmd.Parameters.Add("p_Cantidad", OracleDbType.Int32).Value = request.Cantidad <= 0 ? 1 : request.Cantidad;
             cmd.Parameters.Add("p_CodigoDirBien", OracleDbType.Int32).Value = request.CodigoDirBien == 0 ? DBNull.Value : request.CodigoDirBien;
         }
