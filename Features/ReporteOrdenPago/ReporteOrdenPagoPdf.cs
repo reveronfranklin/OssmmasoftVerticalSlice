@@ -47,10 +47,7 @@ public static class ReporteOrdenPagoPdfGenerator
                     column.Item().PaddingTop(6).Element(element => BuildMotivo(element, header.Motivo));
                     column.Item().PaddingTop(6).Element(element => BuildRetenciones(element, data.Retenciones, totalOrden, totalRetenciones, montoPagar, culture));
 
-                    if (string.Equals(header.Status, "AN", StringComparison.OrdinalIgnoreCase))
-                    {
-                        column.Item().PaddingTop(8).AlignCenter().Text("ORDEN ANULADA").Bold().FontColor(Colors.Red.Darken2).FontSize(16);
-                    }
+                    ReportPdfEstadoOrden.BuildOrdenAnuladaSiAplica(column, header.Status);
                 });
 
                 page.Footer().Column(column =>

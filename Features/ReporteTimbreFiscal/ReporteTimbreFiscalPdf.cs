@@ -53,10 +53,7 @@ public static class ReporteTimbreFiscalPdfGenerator
                         header.MontoRetencion,
                         culture));
 
-                    if (string.Equals(header.Status, "AN", StringComparison.OrdinalIgnoreCase))
-                    {
-                        column.Item().PaddingTop(8).AlignCenter().Text("REPORTE ANULADO").Bold().FontColor(Colors.Red.Darken2).FontSize(16);
-                    }
+                    ReportPdfEstadoOrden.BuildOrdenAnuladaSiAplica(column, header.Status);
                 });
 
                 page.Footer().Column(column =>

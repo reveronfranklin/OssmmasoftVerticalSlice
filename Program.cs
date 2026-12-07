@@ -118,6 +118,7 @@ builder.Services.AddScoped<GetCntBancoFormatosHandler>();
 builder.Services.AddScoped<SaveCntBancoFormatoHandler>();
 builder.Services.AddScoped<DeleteCntBancoFormatoHandler>();
 builder.Services.AddScoped<GetCntEstadosCuentaHandler>();
+builder.Services.AddScoped<CntManualHandler>();
 builder.Services.AddScoped<GetCntEstadoCuentaDetallesHandler>();
 builder.Services.AddScoped<GetCntLibrosBancoHandler>();
 builder.Services.AddScoped<GetCntLibroBancoDetallesHandler>();

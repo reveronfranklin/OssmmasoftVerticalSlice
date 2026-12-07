@@ -49,6 +49,12 @@ del Comprobante de Retencion IVA y del Comprobante de Retencion ISLR. Son
 espacios para firma manuscrita: no se cargan nombres ni cedulas desde la base y
 no requieren ningun campo adicional en el request.
 
+Cuando la orden de pago asociada tiene `status = "AN"` (requerimiento 300), el
+PDF imprime la leyenda `ORDEN ANULADA` centrada en rojo negrita (16 pt) debajo
+del bloque de totales (unificada con Orden de Pago, IVA e ISLR, reemplazando
+la leyenda previa `REPORTE ANULADO`). No cambian la ruta, el request ni la
+integracion del visor.
+
 ## Respuesta de datos
 
 ```json

@@ -49,3 +49,8 @@ ossmmasofApiVertical.post(
 
 El PDF muestra el usuario enviado y la fecha/hora de impresion en el lado
 izquierdo del footer de todas las paginas.
+
+Cuando la orden de pago asociada tiene `status = "AN"` (requerimiento 300),
+el PDF imprime la leyenda `ORDEN ANULADA` centrada en rojo negrita (16 pt)
+debajo de la tabla de documentos, con el mismo formato del reporte de Orden de
+Pago. No cambian la ruta, el request ni la integracion del visor.
