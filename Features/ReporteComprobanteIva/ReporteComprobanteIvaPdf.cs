@@ -37,7 +37,11 @@ public static class ReporteComprobanteIvaPdfGenerator
                     column.Item().PaddingTop(6).Element(element => BuildSubHeader(element, header));
                 });
 
-                page.Content().PaddingTop(8).Element(element => BuildDocuments(element, data.Documentos, culture));
+                page.Content().PaddingTop(8).Column(column =>
+                {
+                    column.Item().Element(element => BuildDocuments(element, data.Documentos, culture));
+                    ReportPdfEstadoOrden.BuildOrdenAnuladaSiAplica(column, header.Status);
+                });
 
                 page.Footer().Column(column =>
                 {

@@ -1,0 +1,1307 @@
+-- R63. Instalar PKG_CNT_MANUAL antes. Preserva reglas existentes; serializa escritores.
+SET DEFINE OFF
+WHENEVER SQLERROR EXIT SQL.SQLCODE ROLLBACK
+
+CREATE OR REPLACE PROCEDURE CNT.SP_CNT_CONC_MATCH (
+    p_CODIGO_CONCILIACION    IN  NUMBER,
+    p_CODIGO_DETALLE_EDO_CTA IN  NUMBER,
+    p_CODIGO_DETALLE_LIBRO   IN  NUMBER,
+    p_USUARIO_ID             IN  NUMBER,
+    p_CODIGO_EMPRESA         IN  NUMBER,
+    p_CODIGO_TMP             OUT NUMBER,
+    p_Message                OUT VARCHAR2
+) AS
+    v_CODIGO_PERIODO      CNT.CNT_CONCILIACIONES.CODIGO_PERIODO%TYPE;
+    v_CODIGO_CUENTA_BANCO CNT.CNT_CONCILIACIONES.CODIGO_CUENTA_BANCO%TYPE;
+    v_FECHA_CIERRE        CNT.CNT_CONCILIACIONES.FECHA_CIERRE%TYPE;
+    v_BANCO_FECHA         CNT.CNT_DETALLE_EDO_CTA.FECHA_TRANSACCION%TYPE;
+    v_BANCO_NUMERO        CNT.CNT_DETALLE_EDO_CTA.NUMERO_TRANSACCION%TYPE;
+    v_BANCO_MONTO         CNT.CNT_DETALLE_EDO_CTA.MONTO%TYPE;
+    v_LIBRO_FECHA         CNT.CNT_LIBROS.FECHA_LIBRO%TYPE;
+    v_LIBRO_NUMERO        CNT.CNT_DETALLE_LIBRO.NUMERO_DOCUMENTO%TYPE;
+    v_LIBRO_MONTO         CNT.CNT_DETALLE_LIBRO.MONTO%TYPE;
+    v_FECHA               DATE;
+    v_NUMERO              VARCHAR2(20);
+    v_MONTO               NUMBER;
+    v_COUNT               NUMBER;
+    v_R63_CUENTA NUMBER;
+BEGIN
+
+    -- R63: all writers serialize on the same existing account, including first creation.
+    BEGIN
+        SELECT CODIGO_CUENTA_BANCO INTO v_R63_CUENTA FROM CNT.CNT_CONCILIACIONES WHERE CODIGO_CONCILIACION = p_CODIGO_CONCILIACION AND CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+        CNT.PKG_CNT_MANUAL.BLOQUEAR_CUENTA(p_CODIGO_EMPRESA, v_R63_CUENTA);
+    EXCEPTION WHEN NO_DATA_FOUND THEN p_Message := 'Registro no encontrado para la empresa.'; RETURN;
+    END;
+    p_CODIGO_TMP := NULL;
+
+    IF p_CODIGO_CONCILIACION IS NULL OR p_CODIGO_CONCILIACION <= 0 THEN
+        p_Message := 'CodigoConciliacion es requerido.';
+        RETURN;
+    END IF;
+
+    IF p_CODIGO_DETALLE_EDO_CTA IS NULL AND p_CODIGO_DETALLE_LIBRO IS NULL THEN
+        p_Message := 'Debe seleccionar un movimiento de banco, libro o ambos.';
+        RETURN;
+    END IF;
+
+    BEGIN
+        SELECT c.CODIGO_PERIODO, c.CODIGO_CUENTA_BANCO, c.FECHA_CIERRE
+          INTO v_CODIGO_PERIODO, v_CODIGO_CUENTA_BANCO, v_FECHA_CIERRE
+          FROM CNT.CNT_CONCILIACIONES c
+         WHERE c.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+           AND c.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_Message := 'Conciliacion no encontrada.';
+            RETURN;
+    END;
+
+    IF v_FECHA_CIERRE IS NOT NULL THEN
+        p_Message := 'La conciliacion esta cerrada.';
+        RETURN;
+    END IF;
+
+    IF p_CODIGO_DETALLE_EDO_CTA IS NOT NULL THEN
+        SELECT COUNT(1)
+          INTO v_COUNT
+          FROM CNT.CNT_TMP_CONCILIACION tmp
+         WHERE tmp.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+           AND tmp.CODIGO_DETALLE_EDO_CTA = p_CODIGO_DETALLE_EDO_CTA
+           AND tmp.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+        IF v_COUNT > 0 THEN
+            p_Message := 'El movimiento de banco ya esta en conciliacion temporal.';
+            RETURN;
+        END IF;
+
+        BEGIN
+            SELECT d.FECHA_TRANSACCION,
+                   NVL(d.NUMERO_TRANSACCION, ''),
+                   NVL(d.MONTO, 0)
+              INTO v_BANCO_FECHA, v_BANCO_NUMERO, v_BANCO_MONTO
+              FROM CNT.CNT_CONCILIACIONES c
+              INNER JOIN CNT.CNT_PERIODOS p
+                 ON p.CODIGO_PERIODO = c.CODIGO_PERIODO
+                AND p.CODIGO_EMPRESA = c.CODIGO_EMPRESA
+              INNER JOIN CNT.CNT_ESTADO_CUENTAS e
+                 ON e.CODIGO_CUENTA_BANCO = c.CODIGO_CUENTA_BANCO
+                AND e.CODIGO_EMPRESA = c.CODIGO_EMPRESA
+              INNER JOIN CNT.CNT_DETALLE_EDO_CTA d
+                 ON d.CODIGO_ESTADO_CUENTA = e.CODIGO_ESTADO_CUENTA
+                AND d.CODIGO_EMPRESA = c.CODIGO_EMPRESA
+             WHERE c.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+               AND c.CODIGO_EMPRESA = p_CODIGO_EMPRESA
+               AND d.CODIGO_DETALLE_EDO_CTA = p_CODIGO_DETALLE_EDO_CTA
+               AND d.FECHA_TRANSACCION BETWEEN p.FECHA_DESDE AND p.FECHA_HASTA;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                p_Message := 'El movimiento de banco no pertenece a la conciliacion.';
+                RETURN;
+        END;
+    END IF;
+
+    IF p_CODIGO_DETALLE_LIBRO IS NOT NULL THEN
+        SELECT COUNT(1)
+          INTO v_COUNT
+          FROM CNT.CNT_TMP_CONCILIACION tmp
+         WHERE tmp.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+           AND tmp.CODIGO_DETALLE_LIBRO = p_CODIGO_DETALLE_LIBRO
+           AND tmp.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+        IF v_COUNT > 0 THEN
+            p_Message := 'El movimiento de libro ya esta en conciliacion temporal.';
+            RETURN;
+        END IF;
+
+        BEGIN
+            SELECT l.FECHA_LIBRO,
+                   NVL(d.NUMERO_DOCUMENTO, ''),
+                   NVL(d.MONTO, 0)
+              INTO v_LIBRO_FECHA, v_LIBRO_NUMERO, v_LIBRO_MONTO
+              FROM CNT.CNT_CONCILIACIONES c
+              INNER JOIN CNT.CNT_PERIODOS p
+                 ON p.CODIGO_PERIODO = c.CODIGO_PERIODO
+                AND p.CODIGO_EMPRESA = c.CODIGO_EMPRESA
+              INNER JOIN CNT.CNT_LIBROS l
+                 ON l.CODIGO_CUENTA_BANCO = c.CODIGO_CUENTA_BANCO
+                AND l.CODIGO_EMPRESA = c.CODIGO_EMPRESA
+              INNER JOIN CNT.CNT_DETALLE_LIBRO d
+                 ON d.CODIGO_LIBRO = l.CODIGO_LIBRO
+                AND d.CODIGO_EMPRESA = c.CODIGO_EMPRESA
+             WHERE c.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+               AND c.CODIGO_EMPRESA = p_CODIGO_EMPRESA
+               AND d.CODIGO_DETALLE_LIBRO = p_CODIGO_DETALLE_LIBRO
+               AND l.FECHA_LIBRO BETWEEN p.FECHA_DESDE AND p.FECHA_HASTA;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                p_Message := 'El movimiento de libro no pertenece a la conciliacion.';
+                RETURN;
+        END;
+    END IF;
+
+    SELECT CNT.CNT_S_CODIGO_TMP_CONCILIACION.NEXTVAL
+      INTO p_CODIGO_TMP
+      FROM DUAL;
+
+    v_FECHA := NVL(v_BANCO_FECHA, v_LIBRO_FECHA);
+    v_NUMERO := SUBSTR(NVL(v_BANCO_NUMERO, v_LIBRO_NUMERO), 1, 20);
+    IF v_NUMERO IS NULL THEN
+        v_NUMERO := TO_CHAR(p_CODIGO_TMP);
+    END IF;
+    v_MONTO := NVL(v_BANCO_MONTO, v_LIBRO_MONTO);
+
+    INSERT INTO CNT.CNT_TMP_CONCILIACION (
+        CODIGO_TMP_CONCILIACION,
+        CODIGO_CONCILIACION,
+        CODIGO_PERIODO,
+        CODIGO_CUENTA_BANCO,
+        CODIGO_DETALLE_LIBRO,
+        CODIGO_DETALLE_EDO_CTA,
+        FECHA,
+        NUMERO,
+        MONTO,
+        EXTRA1,
+        USUARIO_INS,
+        FECHA_INS,
+        CODIGO_EMPRESA
+    ) VALUES (
+        p_CODIGO_TMP,
+        p_CODIGO_CONCILIACION,
+        v_CODIGO_PERIODO,
+        v_CODIGO_CUENTA_BANCO,
+        p_CODIGO_DETALLE_LIBRO,
+        p_CODIGO_DETALLE_EDO_CTA,
+        v_FECHA,
+        v_NUMERO,
+        NVL(v_MONTO, 0),
+        'MATCH_MANUAL',
+        p_USUARIO_ID,
+        SYSDATE,
+        p_CODIGO_EMPRESA
+    );
+
+    p_Message := 'OK';
+EXCEPTION
+    WHEN OTHERS THEN
+        p_CODIGO_TMP := NULL;
+        p_Message := SQLERRM;
+END;
+/
+
+CREATE OR REPLACE PROCEDURE CNT.SP_CNT_CONC_UNMATCH (
+    p_CODIGO_TMP     IN  NUMBER,
+    p_USUARIO_ID     IN  NUMBER,
+    p_CODIGO_EMPRESA IN  NUMBER,
+    p_Message        OUT VARCHAR2
+) AS
+    v_COUNT NUMBER;
+    v_R63_CUENTA NUMBER;
+BEGIN
+
+    -- R63: all writers serialize on the same existing account, including first creation.
+    BEGIN
+        SELECT CODIGO_CUENTA_BANCO INTO v_R63_CUENTA FROM CNT.CNT_TMP_CONCILIACION WHERE CODIGO_TMP_CONCILIACION = p_CODIGO_TMP AND CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+        CNT.PKG_CNT_MANUAL.BLOQUEAR_CUENTA(p_CODIGO_EMPRESA, v_R63_CUENTA);
+    EXCEPTION WHEN NO_DATA_FOUND THEN p_Message := 'Registro no encontrado para la empresa.'; RETURN;
+    END;
+    IF p_CODIGO_TMP IS NULL OR p_CODIGO_TMP <= 0 THEN
+        p_Message := 'CodigoTmpConciliacion es requerido.';
+        RETURN;
+    END IF;
+
+    SELECT COUNT(1)
+      INTO v_COUNT
+      FROM CNT.CNT_TMP_CONCILIACION tmp
+      INNER JOIN CNT.CNT_CONCILIACIONES c
+         ON c.CODIGO_CONCILIACION = tmp.CODIGO_CONCILIACION
+        AND c.CODIGO_EMPRESA = tmp.CODIGO_EMPRESA
+     WHERE tmp.CODIGO_TMP_CONCILIACION = p_CODIGO_TMP
+       AND tmp.CODIGO_EMPRESA = p_CODIGO_EMPRESA
+       AND c.FECHA_CIERRE IS NULL;
+
+    IF v_COUNT = 0 THEN
+        p_Message := 'Temporal no encontrado o conciliacion cerrada.';
+        RETURN;
+    END IF;
+
+    DELETE FROM CNT.CNT_TMP_CONCILIACION
+     WHERE CODIGO_TMP_CONCILIACION = p_CODIGO_TMP
+       AND CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    p_Message := 'OK';
+EXCEPTION
+    WHEN OTHERS THEN
+        p_Message := SQLERRM;
+END;
+/
+
+CREATE OR REPLACE PROCEDURE CNT.SP_CNT_CONC_MATCH_MULTI (
+    p_CODIGO_CONCILIACION IN  NUMBER,
+    p_CODIGOS_EDO_CTA     IN  VARCHAR2,
+    p_CODIGOS_LIBRO       IN  VARCHAR2,
+    p_USUARIO_ID          IN  NUMBER,
+    p_CODIGO_EMPRESA      IN  NUMBER,
+    p_CANTIDAD_OUT        OUT NUMBER,
+    p_Message             OUT VARCHAR2
+) AS
+    v_CODIGO_PERIODO      CNT.CNT_CONCILIACIONES.CODIGO_PERIODO%TYPE;
+    v_CODIGO_CUENTA_BANCO CNT.CNT_CONCILIACIONES.CODIGO_CUENTA_BANCO%TYPE;
+    v_FECHA_CIERRE        CNT.CNT_CONCILIACIONES.FECHA_CIERRE%TYPE;
+    v_COUNT               NUMBER;
+    v_CANTIDAD            NUMBER := 0;
+    v_GROUP_ID            VARCHAR2(100);
+    v_CODIGO_TMP          NUMBER;
+    v_R63_CUENTA NUMBER;
+BEGIN
+    SAVEPOINT SP_CNT_CONC_MATCH_MULTI_START;
+    -- R63: all writers serialize on the same existing account, including first creation.
+    BEGIN
+        SELECT CODIGO_CUENTA_BANCO INTO v_R63_CUENTA FROM CNT.CNT_CONCILIACIONES WHERE CODIGO_CONCILIACION = p_CODIGO_CONCILIACION AND CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+        CNT.PKG_CNT_MANUAL.BLOQUEAR_CUENTA(p_CODIGO_EMPRESA, v_R63_CUENTA);
+    EXCEPTION WHEN NO_DATA_FOUND THEN p_Message := 'Registro no encontrado para la empresa.'; RETURN;
+    END;
+
+    p_CANTIDAD_OUT := 0;
+
+    IF p_CODIGO_CONCILIACION IS NULL OR p_CODIGO_CONCILIACION <= 0 THEN
+        p_Message := 'CodigoConciliacion es requerido.';
+        RETURN;
+    END IF;
+
+    IF (p_CODIGOS_EDO_CTA IS NULL OR TRIM(p_CODIGOS_EDO_CTA) IS NULL)
+       AND (p_CODIGOS_LIBRO IS NULL OR TRIM(p_CODIGOS_LIBRO) IS NULL) THEN
+        p_Message := 'Debe seleccionar movimientos de banco o libro.';
+        RETURN;
+    END IF;
+
+    BEGIN
+        SELECT c.CODIGO_PERIODO, c.CODIGO_CUENTA_BANCO, c.FECHA_CIERRE
+          INTO v_CODIGO_PERIODO, v_CODIGO_CUENTA_BANCO, v_FECHA_CIERRE
+          FROM CNT.CNT_CONCILIACIONES c
+         WHERE c.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+           AND c.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_Message := 'Conciliacion no encontrada.';
+            RETURN;
+    END;
+
+    IF v_FECHA_CIERRE IS NOT NULL THEN
+        p_Message := 'La conciliacion esta cerrada.';
+        RETURN;
+    END IF;
+
+    v_GROUP_ID := 'MATCH_MULTI_' || TO_CHAR(SYSTIMESTAMP, 'YYYYMMDDHH24MISSFF3');
+
+    FOR banco IN (
+        SELECT DISTINCT TO_NUMBER(TRIM(REGEXP_SUBSTR(p_CODIGOS_EDO_CTA, '[^,]+', 1, LEVEL))) AS CODIGO_DETALLE_EDO_CTA
+          FROM DUAL
+        CONNECT BY REGEXP_SUBSTR(p_CODIGOS_EDO_CTA, '[^,]+', 1, LEVEL) IS NOT NULL
+    ) LOOP
+        SELECT COUNT(1)
+          INTO v_COUNT
+          FROM CNT.CNT_TMP_CONCILIACION tmp
+         WHERE tmp.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+           AND tmp.CODIGO_DETALLE_EDO_CTA = banco.CODIGO_DETALLE_EDO_CTA
+           AND tmp.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+        IF v_COUNT > 0 THEN
+            p_Message := 'Un movimiento de banco ya esta en conciliacion temporal.';
+            ROLLBACK TO SP_CNT_CONC_MATCH_MULTI_START;
+            RETURN;
+        END IF;
+
+        SELECT COUNT(1)
+          INTO v_COUNT
+          FROM CNT.CNT_CONCILIACIONES c
+          INNER JOIN CNT.CNT_PERIODOS p
+             ON p.CODIGO_PERIODO = c.CODIGO_PERIODO
+            AND p.CODIGO_EMPRESA = c.CODIGO_EMPRESA
+          INNER JOIN CNT.CNT_ESTADO_CUENTAS e
+             ON e.CODIGO_CUENTA_BANCO = c.CODIGO_CUENTA_BANCO
+            AND e.CODIGO_EMPRESA = c.CODIGO_EMPRESA
+          INNER JOIN CNT.CNT_DETALLE_EDO_CTA d
+             ON d.CODIGO_ESTADO_CUENTA = e.CODIGO_ESTADO_CUENTA
+            AND d.CODIGO_EMPRESA = c.CODIGO_EMPRESA
+         WHERE c.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+           AND c.CODIGO_EMPRESA = p_CODIGO_EMPRESA
+           AND d.CODIGO_DETALLE_EDO_CTA = banco.CODIGO_DETALLE_EDO_CTA
+           AND d.FECHA_TRANSACCION BETWEEN p.FECHA_DESDE AND p.FECHA_HASTA;
+
+        IF v_COUNT = 0 THEN
+            p_Message := 'Un movimiento de banco no pertenece a la conciliacion.';
+            ROLLBACK TO SP_CNT_CONC_MATCH_MULTI_START;
+            RETURN;
+        END IF;
+    END LOOP;
+
+    FOR libro IN (
+        SELECT DISTINCT TO_NUMBER(TRIM(REGEXP_SUBSTR(p_CODIGOS_LIBRO, '[^,]+', 1, LEVEL))) AS CODIGO_DETALLE_LIBRO
+          FROM DUAL
+        CONNECT BY REGEXP_SUBSTR(p_CODIGOS_LIBRO, '[^,]+', 1, LEVEL) IS NOT NULL
+    ) LOOP
+        SELECT COUNT(1)
+          INTO v_COUNT
+          FROM CNT.CNT_TMP_CONCILIACION tmp
+         WHERE tmp.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+           AND tmp.CODIGO_DETALLE_LIBRO = libro.CODIGO_DETALLE_LIBRO
+           AND tmp.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+        IF v_COUNT > 0 THEN
+            p_Message := 'Un movimiento de libro ya esta en conciliacion temporal.';
+            ROLLBACK TO SP_CNT_CONC_MATCH_MULTI_START;
+            RETURN;
+        END IF;
+
+        SELECT COUNT(1)
+          INTO v_COUNT
+          FROM CNT.CNT_CONCILIACIONES c
+          INNER JOIN CNT.CNT_PERIODOS p
+             ON p.CODIGO_PERIODO = c.CODIGO_PERIODO
+            AND p.CODIGO_EMPRESA = c.CODIGO_EMPRESA
+          INNER JOIN CNT.CNT_LIBROS l
+             ON l.CODIGO_CUENTA_BANCO = c.CODIGO_CUENTA_BANCO
+            AND l.CODIGO_EMPRESA = c.CODIGO_EMPRESA
+          INNER JOIN CNT.CNT_DETALLE_LIBRO d
+             ON d.CODIGO_LIBRO = l.CODIGO_LIBRO
+            AND d.CODIGO_EMPRESA = c.CODIGO_EMPRESA
+         WHERE c.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+           AND c.CODIGO_EMPRESA = p_CODIGO_EMPRESA
+           AND d.CODIGO_DETALLE_LIBRO = libro.CODIGO_DETALLE_LIBRO
+           AND l.FECHA_LIBRO BETWEEN p.FECHA_DESDE AND p.FECHA_HASTA;
+
+        IF v_COUNT = 0 THEN
+            p_Message := 'Un movimiento de libro no pertenece a la conciliacion.';
+            ROLLBACK TO SP_CNT_CONC_MATCH_MULTI_START;
+            RETURN;
+        END IF;
+    END LOOP;
+
+    FOR banco IN (
+        SELECT DISTINCT TO_NUMBER(TRIM(REGEXP_SUBSTR(p_CODIGOS_EDO_CTA, '[^,]+', 1, LEVEL))) AS CODIGO_DETALLE_EDO_CTA
+          FROM DUAL
+        CONNECT BY REGEXP_SUBSTR(p_CODIGOS_EDO_CTA, '[^,]+', 1, LEVEL) IS NOT NULL
+    ) LOOP
+        SELECT CNT.CNT_S_CODIGO_TMP_CONCILIACION.NEXTVAL INTO v_CODIGO_TMP FROM DUAL;
+
+        INSERT INTO CNT.CNT_TMP_CONCILIACION (
+            CODIGO_TMP_CONCILIACION, CODIGO_CONCILIACION, CODIGO_PERIODO, CODIGO_CUENTA_BANCO,
+            CODIGO_DETALLE_EDO_CTA, FECHA, NUMERO, MONTO, EXTRA1, EXTRA2,
+            USUARIO_INS, FECHA_INS, CODIGO_EMPRESA
+        )
+        SELECT
+            v_CODIGO_TMP, p_CODIGO_CONCILIACION, v_CODIGO_PERIODO, v_CODIGO_CUENTA_BANCO,
+            d.CODIGO_DETALLE_EDO_CTA, d.FECHA_TRANSACCION, SUBSTR(NVL(d.NUMERO_TRANSACCION, TO_CHAR(v_CODIGO_TMP)), 1, 20),
+            NVL(d.MONTO, 0), 'MATCH_MANUAL_MULTI', v_GROUP_ID,
+            p_USUARIO_ID, SYSDATE, p_CODIGO_EMPRESA
+          FROM CNT.CNT_DETALLE_EDO_CTA d
+         WHERE d.CODIGO_DETALLE_EDO_CTA = banco.CODIGO_DETALLE_EDO_CTA
+           AND d.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+        v_CANTIDAD := v_CANTIDAD + SQL%ROWCOUNT;
+    END LOOP;
+
+    FOR libro IN (
+        SELECT DISTINCT TO_NUMBER(TRIM(REGEXP_SUBSTR(p_CODIGOS_LIBRO, '[^,]+', 1, LEVEL))) AS CODIGO_DETALLE_LIBRO
+          FROM DUAL
+        CONNECT BY REGEXP_SUBSTR(p_CODIGOS_LIBRO, '[^,]+', 1, LEVEL) IS NOT NULL
+    ) LOOP
+        SELECT CNT.CNT_S_CODIGO_TMP_CONCILIACION.NEXTVAL INTO v_CODIGO_TMP FROM DUAL;
+
+        INSERT INTO CNT.CNT_TMP_CONCILIACION (
+            CODIGO_TMP_CONCILIACION, CODIGO_CONCILIACION, CODIGO_PERIODO, CODIGO_CUENTA_BANCO,
+            CODIGO_DETALLE_LIBRO, FECHA, NUMERO, MONTO, EXTRA1, EXTRA2,
+            USUARIO_INS, FECHA_INS, CODIGO_EMPRESA
+        )
+        SELECT
+            v_CODIGO_TMP, p_CODIGO_CONCILIACION, v_CODIGO_PERIODO, v_CODIGO_CUENTA_BANCO,
+            d.CODIGO_DETALLE_LIBRO, l.FECHA_LIBRO, SUBSTR(NVL(d.NUMERO_DOCUMENTO, TO_CHAR(v_CODIGO_TMP)), 1, 20),
+            NVL(d.MONTO, 0), 'MATCH_MANUAL_MULTI', v_GROUP_ID,
+            p_USUARIO_ID, SYSDATE, p_CODIGO_EMPRESA
+          FROM CNT.CNT_DETALLE_LIBRO d
+          INNER JOIN CNT.CNT_LIBROS l
+             ON l.CODIGO_LIBRO = d.CODIGO_LIBRO
+            AND l.CODIGO_EMPRESA = d.CODIGO_EMPRESA
+         WHERE d.CODIGO_DETALLE_LIBRO = libro.CODIGO_DETALLE_LIBRO
+           AND d.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+        v_CANTIDAD := v_CANTIDAD + SQL%ROWCOUNT;
+    END LOOP;
+
+    p_CANTIDAD_OUT := v_CANTIDAD;
+    p_Message := 'OK';
+EXCEPTION
+    WHEN OTHERS THEN
+        ROLLBACK TO SP_CNT_CONC_MATCH_MULTI_START;
+        p_CANTIDAD_OUT := 0;
+        p_Message := SQLERRM;
+END;
+/
+
+CREATE OR REPLACE PROCEDURE CNT.SP_CNT_CONC_INS (
+    p_CODIGO_PERIODO      IN  NUMBER,
+    p_CODIGO_CUENTA_BANCO IN  NUMBER,
+    p_USUARIO_ID          IN  NUMBER,
+    p_CODIGO_EMPRESA      IN  NUMBER,
+    p_CODIGO_OUT          OUT NUMBER,
+    p_Message             OUT VARCHAR2
+) AS
+    v_COUNT NUMBER;
+    v_R63_CUENTA NUMBER;
+BEGIN
+
+    -- R63: all writers serialize on the same existing account, including first creation.
+    BEGIN
+        v_R63_CUENTA := p_CODIGO_CUENTA_BANCO;
+        CNT.PKG_CNT_MANUAL.BLOQUEAR_CUENTA(p_CODIGO_EMPRESA, v_R63_CUENTA);
+    EXCEPTION WHEN NO_DATA_FOUND THEN p_Message := 'Registro no encontrado para la empresa.'; RETURN;
+    END;
+    p_CODIGO_OUT := NULL;
+
+    IF p_CODIGO_PERIODO IS NULL OR p_CODIGO_PERIODO <= 0 THEN
+        p_Message := 'CodigoPeriodo es requerido.';
+        RETURN;
+    END IF;
+
+    IF p_CODIGO_CUENTA_BANCO IS NULL OR p_CODIGO_CUENTA_BANCO <= 0 THEN
+        p_Message := 'CodigoCuentaBanco es requerido.';
+        RETURN;
+    END IF;
+
+    SELECT COUNT(1)
+      INTO v_COUNT
+      FROM CNT.CNT_PERIODOS p
+     WHERE p.CODIGO_PERIODO = p_CODIGO_PERIODO
+       AND p.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    IF v_COUNT = 0 THEN
+        p_Message := 'Periodo no encontrado.';
+        RETURN;
+    END IF;
+
+    SELECT COUNT(1)
+      INTO v_COUNT
+      FROM SIS.SIS_CUENTAS_BANCOS cb
+     WHERE cb.CODIGO_CUENTA_BANCO = p_CODIGO_CUENTA_BANCO
+       AND cb.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    IF v_COUNT = 0 THEN
+        p_Message := 'Cuenta bancaria no encontrada.';
+        RETURN;
+    END IF;
+
+    BEGIN
+        SELECT c.CODIGO_CONCILIACION
+          INTO p_CODIGO_OUT
+          FROM CNT.CNT_CONCILIACIONES c
+         WHERE c.CODIGO_PERIODO = p_CODIGO_PERIODO
+           AND c.CODIGO_CUENTA_BANCO = p_CODIGO_CUENTA_BANCO
+           AND c.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+        p_Message := 'OK';
+        RETURN;
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            NULL;
+    END;
+
+    SELECT CNT.CNT_S_CODIGO_CONCILIACION.NEXTVAL
+      INTO p_CODIGO_OUT
+      FROM DUAL;
+
+    INSERT INTO CNT.CNT_CONCILIACIONES (
+        CODIGO_CONCILIACION,
+        CODIGO_PERIODO,
+        CODIGO_CUENTA_BANCO,
+        SALDO_BANCO,
+        SALDO_LIBRO,
+        USUARIO_INS,
+        FECHA_INS,
+        CODIGO_EMPRESA
+    ) VALUES (
+        p_CODIGO_OUT,
+        p_CODIGO_PERIODO,
+        p_CODIGO_CUENTA_BANCO,
+        0,
+        0,
+        p_USUARIO_ID,
+        SYSDATE,
+        p_CODIGO_EMPRESA
+    );
+
+    p_Message := 'OK';
+EXCEPTION
+    WHEN DUP_VAL_ON_INDEX THEN
+        SELECT c.CODIGO_CONCILIACION
+          INTO p_CODIGO_OUT
+          FROM CNT.CNT_CONCILIACIONES c
+         WHERE c.CODIGO_PERIODO = p_CODIGO_PERIODO
+           AND c.CODIGO_CUENTA_BANCO = p_CODIGO_CUENTA_BANCO
+           AND c.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+        p_Message := 'OK';
+    WHEN OTHERS THEN
+        p_CODIGO_OUT := NULL;
+        p_Message := SQLERRM;
+END;
+/
+
+CREATE OR REPLACE PROCEDURE CNT.SP_CNT_CONC_PRE (
+    p_CODIGO_CONCILIACION IN  NUMBER,
+    p_USUARIO_ID          IN  NUMBER,
+    p_CODIGO_EMPRESA      IN  NUMBER,
+    p_Message             OUT VARCHAR2
+) AS
+    v_FECHA_CIERRE CNT.CNT_CONCILIACIONES.FECHA_CIERRE%TYPE;
+    v_SALDO_BANCO  NUMBER;
+    v_SALDO_LIBRO  NUMBER;
+    v_R63_CUENTA NUMBER;
+BEGIN
+
+    -- R63: all writers serialize on the same existing account, including first creation.
+    BEGIN
+        SELECT CODIGO_CUENTA_BANCO INTO v_R63_CUENTA FROM CNT.CNT_CONCILIACIONES WHERE CODIGO_CONCILIACION = p_CODIGO_CONCILIACION AND CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+        CNT.PKG_CNT_MANUAL.BLOQUEAR_CUENTA(p_CODIGO_EMPRESA, v_R63_CUENTA);
+    EXCEPTION WHEN NO_DATA_FOUND THEN p_Message := 'Registro no encontrado para la empresa.'; RETURN;
+    END;
+    IF p_CODIGO_CONCILIACION IS NULL OR p_CODIGO_CONCILIACION <= 0 THEN
+        p_Message := 'CodigoConciliacion es requerido.';
+        RETURN;
+    END IF;
+
+    BEGIN
+        SELECT c.FECHA_CIERRE
+          INTO v_FECHA_CIERRE
+          FROM CNT.CNT_CONCILIACIONES c
+         WHERE c.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+           AND c.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_Message := 'Conciliacion no encontrada.';
+            RETURN;
+    END;
+
+    IF v_FECHA_CIERRE IS NOT NULL THEN
+        p_Message := 'La conciliacion esta cerrada.';
+        RETURN;
+    END IF;
+
+    SELECT NVL(SUM(CASE WHEN tmp.CODIGO_DETALLE_EDO_CTA IS NOT NULL THEN tmp.MONTO ELSE 0 END), 0),
+           NVL(SUM(CASE WHEN tmp.CODIGO_DETALLE_LIBRO IS NOT NULL THEN tmp.MONTO ELSE 0 END), 0)
+      INTO v_SALDO_BANCO, v_SALDO_LIBRO
+      FROM CNT.CNT_TMP_CONCILIACION tmp
+     WHERE tmp.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+       AND tmp.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    UPDATE CNT.CNT_CONCILIACIONES
+       SET USUARIO_PRECIERRE = p_USUARIO_ID,
+           FECHA_PRECIERRE = SYSDATE,
+           SALDO_BANCO = v_SALDO_BANCO,
+           SALDO_LIBRO = v_SALDO_LIBRO,
+           USUARIO_UPD = p_USUARIO_ID,
+           FECHA_UPD = SYSDATE
+     WHERE CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+       AND CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    p_Message := 'OK';
+EXCEPTION
+    WHEN OTHERS THEN
+        p_Message := SQLERRM;
+END;
+/
+
+CREATE OR REPLACE PROCEDURE CNT.SP_CNT_CONC_CLOSE (
+    p_CODIGO_CONCILIACION IN  NUMBER,
+    p_USUARIO_ID          IN  NUMBER,
+    p_FORZAR_DIFERENCIA   IN  NUMBER,
+    p_CODIGO_EMPRESA      IN  NUMBER,
+    p_Message             OUT VARCHAR2
+) AS
+    v_FECHA_CIERRE CNT.CNT_CONCILIACIONES.FECHA_CIERRE%TYPE;
+    v_SALDO_BANCO  NUMBER;
+    v_SALDO_LIBRO  NUMBER;
+    v_R63_CUENTA NUMBER;
+BEGIN
+    SAVEPOINT SP_CNT_CONC_CLOSE_START;
+
+    -- R63: all writers serialize on the same existing account, including first creation.
+    BEGIN
+        SELECT CODIGO_CUENTA_BANCO INTO v_R63_CUENTA FROM CNT.CNT_CONCILIACIONES WHERE CODIGO_CONCILIACION = p_CODIGO_CONCILIACION AND CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+        CNT.PKG_CNT_MANUAL.BLOQUEAR_CUENTA(p_CODIGO_EMPRESA, v_R63_CUENTA);
+    EXCEPTION WHEN NO_DATA_FOUND THEN p_Message := 'Registro no encontrado para la empresa.'; RETURN;
+    END;
+    IF p_CODIGO_CONCILIACION IS NULL OR p_CODIGO_CONCILIACION <= 0 THEN
+        p_Message := 'CodigoConciliacion es requerido.';
+        RETURN;
+    END IF;
+
+    BEGIN
+        SELECT c.FECHA_CIERRE
+          INTO v_FECHA_CIERRE
+          FROM CNT.CNT_CONCILIACIONES c
+         WHERE c.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+           AND c.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_Message := 'Conciliacion no encontrada.';
+            RETURN;
+    END;
+
+    IF v_FECHA_CIERRE IS NOT NULL THEN
+        p_Message := 'La conciliacion ya esta cerrada.';
+        RETURN;
+    END IF;
+
+    SAVEPOINT SP_CNT_CONC_CLOSE_START;
+
+    SELECT NVL(SUM(CASE WHEN tmp.CODIGO_DETALLE_EDO_CTA IS NOT NULL THEN tmp.MONTO ELSE 0 END), 0),
+           NVL(SUM(CASE WHEN tmp.CODIGO_DETALLE_LIBRO IS NOT NULL THEN tmp.MONTO ELSE 0 END), 0)
+      INTO v_SALDO_BANCO, v_SALDO_LIBRO
+      FROM CNT.CNT_TMP_CONCILIACION tmp
+    WHERE tmp.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+       AND tmp.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    IF ABS(NVL(v_SALDO_BANCO, 0) - NVL(v_SALDO_LIBRO, 0)) > 0.01
+       AND NVL(p_FORZAR_DIFERENCIA, 0) = 0 THEN
+        p_Message := 'La conciliacion tiene diferencia. Use cierre forzado si tiene permiso.';
+        RETURN;
+    END IF;
+
+    INSERT INTO CNT.CNT_HIST_CONCILIACION (
+        CODIGO_HIST_CONCILIACION,
+        CODIGO_CONCILIACION,
+        CODIGO_PERIODO,
+        CODIGO_CUENTA_BANCO,
+        CODIGO_DETALLE_LIBRO,
+        CODIGO_DETALLE_EDO_CTA,
+        FECHA,
+        NUMERO,
+        MONTO,
+        EXTRA1,
+        EXTRA2,
+        EXTRA3,
+        USUARIO_INS,
+        FECHA_INS,
+        CODIGO_EMPRESA
+    )
+    SELECT CNT.CNT_S_CODIGO_HIST_CONCILIACION.NEXTVAL,
+           tmp.CODIGO_CONCILIACION,
+           tmp.CODIGO_PERIODO,
+           tmp.CODIGO_CUENTA_BANCO,
+           tmp.CODIGO_DETALLE_LIBRO,
+           tmp.CODIGO_DETALLE_EDO_CTA,
+           tmp.FECHA,
+           tmp.NUMERO,
+           tmp.MONTO,
+           tmp.EXTRA1,
+           tmp.EXTRA2,
+           tmp.EXTRA3,
+           p_USUARIO_ID,
+           SYSDATE,
+           tmp.CODIGO_EMPRESA
+      FROM CNT.CNT_TMP_CONCILIACION tmp
+     WHERE tmp.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+       AND tmp.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    UPDATE CNT.CNT_DETALLE_EDO_CTA d
+       SET d.STATUS = 'C',
+           d.USUARIO_UPD = p_USUARIO_ID,
+           d.FECHA_UPD = SYSDATE
+     WHERE d.CODIGO_EMPRESA = p_CODIGO_EMPRESA
+       AND EXISTS (
+             SELECT 1
+               FROM CNT.CNT_TMP_CONCILIACION tmp
+              WHERE tmp.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+                AND tmp.CODIGO_DETALLE_EDO_CTA = d.CODIGO_DETALLE_EDO_CTA
+                AND tmp.CODIGO_EMPRESA = d.CODIGO_EMPRESA
+       );
+
+    UPDATE CNT.CNT_DETALLE_LIBRO d
+       SET d.STATUS = 'C',
+           d.USUARIO_UPD = p_USUARIO_ID,
+           d.FECHA_UPD = SYSDATE
+     WHERE d.CODIGO_EMPRESA = p_CODIGO_EMPRESA
+       AND EXISTS (
+             SELECT 1
+               FROM CNT.CNT_TMP_CONCILIACION tmp
+              WHERE tmp.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+                AND tmp.CODIGO_DETALLE_LIBRO = d.CODIGO_DETALLE_LIBRO
+                AND tmp.CODIGO_EMPRESA = d.CODIGO_EMPRESA
+       );
+
+    UPDATE CNT.CNT_LIBROS l
+       SET l.STATUS = 'C',
+           l.USUARIO_UPD = p_USUARIO_ID,
+           l.FECHA_UPD = SYSDATE
+     WHERE l.CODIGO_EMPRESA = p_CODIGO_EMPRESA
+       AND EXISTS (
+             SELECT 1
+               FROM CNT.CNT_TMP_CONCILIACION tmp
+               INNER JOIN CNT.CNT_DETALLE_LIBRO d
+                  ON d.CODIGO_DETALLE_LIBRO = tmp.CODIGO_DETALLE_LIBRO
+                 AND d.CODIGO_EMPRESA = tmp.CODIGO_EMPRESA
+              WHERE tmp.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+                AND d.CODIGO_LIBRO = l.CODIGO_LIBRO
+                AND tmp.CODIGO_EMPRESA = l.CODIGO_EMPRESA
+       );
+
+    DELETE FROM CNT.CNT_TMP_CONCILIACION
+     WHERE CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+       AND CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    UPDATE CNT.CNT_CONCILIACIONES
+       SET USUARIO_CIERRE = p_USUARIO_ID,
+           FECHA_CIERRE = SYSDATE,
+           SALDO_BANCO = v_SALDO_BANCO,
+           SALDO_LIBRO = v_SALDO_LIBRO,
+           USUARIO_UPD = p_USUARIO_ID,
+           FECHA_UPD = SYSDATE
+     WHERE CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+       AND CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    p_Message := 'OK';
+EXCEPTION
+    WHEN OTHERS THEN
+        ROLLBACK TO SP_CNT_CONC_CLOSE_START;
+        p_Message := SQLERRM;
+END;
+/
+
+CREATE OR REPLACE PROCEDURE CNT.SP_CNT_CONC_REV (
+    p_CODIGO_CONCILIACION IN  NUMBER,
+    p_USUARIO_ID          IN  NUMBER,
+    p_CODIGO_EMPRESA      IN  NUMBER,
+    p_Message             OUT VARCHAR2
+) AS
+    v_FECHA_CIERRE CNT.CNT_CONCILIACIONES.FECHA_CIERRE%TYPE;
+    v_COUNT        NUMBER;
+    v_SALDO_BANCO  NUMBER;
+    v_SALDO_LIBRO  NUMBER;
+    v_R63_CUENTA NUMBER;
+BEGIN
+    SAVEPOINT SP_CNT_CONC_REV_START;
+
+    -- R63: all writers serialize on the same existing account, including first creation.
+    BEGIN
+        SELECT CODIGO_CUENTA_BANCO INTO v_R63_CUENTA FROM CNT.CNT_CONCILIACIONES WHERE CODIGO_CONCILIACION = p_CODIGO_CONCILIACION AND CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+        CNT.PKG_CNT_MANUAL.BLOQUEAR_CUENTA(p_CODIGO_EMPRESA, v_R63_CUENTA);
+    EXCEPTION WHEN NO_DATA_FOUND THEN p_Message := 'Registro no encontrado para la empresa.'; RETURN;
+    END;
+    IF p_CODIGO_CONCILIACION IS NULL OR p_CODIGO_CONCILIACION <= 0 THEN
+        p_Message := 'CodigoConciliacion es requerido.';
+        RETURN;
+    END IF;
+
+    BEGIN
+        SELECT c.FECHA_CIERRE
+          INTO v_FECHA_CIERRE
+          FROM CNT.CNT_CONCILIACIONES c
+         WHERE c.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+           AND c.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_Message := 'Conciliacion no encontrada.';
+            RETURN;
+    END;
+
+    IF v_FECHA_CIERRE IS NULL THEN
+        p_Message := 'La conciliacion no esta cerrada.';
+        RETURN;
+    END IF;
+
+    SELECT COUNT(1)
+      INTO v_COUNT
+      FROM CNT.CNT_TMP_CONCILIACION tmp
+     WHERE tmp.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+       AND tmp.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    IF v_COUNT > 0 THEN
+        p_Message := 'La conciliacion tiene temporales activos. No se puede reversar.';
+        RETURN;
+    END IF;
+
+    SELECT COUNT(1)
+      INTO v_COUNT
+      FROM CNT.CNT_HIST_CONCILIACION hist
+     WHERE hist.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+       AND hist.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    IF v_COUNT = 0 THEN
+        p_Message := 'La conciliacion no tiene historico para reversar.';
+        RETURN;
+    END IF;
+
+    SAVEPOINT SP_CNT_CONC_REV_START;
+
+    INSERT INTO CNT.CNT_REVERSO_CONCILIACION (
+        CODIGO_HIST_CONCILIACION,
+        CODIGO_CONCILIACION,
+        CODIGO_PERIODO,
+        CODIGO_CUENTA_BANCO,
+        CODIGO_DETALLE_LIBRO,
+        CODIGO_DETALLE_EDO_CTA,
+        FECHA,
+        NUMERO,
+        MONTO,
+        EXTRA1,
+        EXTRA2,
+        EXTRA3,
+        USUARIO_INS,
+        FECHA_INS,
+        CODIGO_EMPRESA
+    )
+    SELECT hist.CODIGO_HIST_CONCILIACION,
+           hist.CODIGO_CONCILIACION,
+           hist.CODIGO_PERIODO,
+           hist.CODIGO_CUENTA_BANCO,
+           hist.CODIGO_DETALLE_LIBRO,
+           hist.CODIGO_DETALLE_EDO_CTA,
+           hist.FECHA,
+           hist.NUMERO,
+           hist.MONTO,
+           hist.EXTRA1,
+           hist.EXTRA2,
+           hist.EXTRA3,
+           p_USUARIO_ID,
+           SYSDATE,
+           hist.CODIGO_EMPRESA
+      FROM CNT.CNT_HIST_CONCILIACION hist
+     WHERE hist.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+       AND hist.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    INSERT INTO CNT.CNT_TMP_CONCILIACION (
+        CODIGO_TMP_CONCILIACION,
+        CODIGO_CONCILIACION,
+        CODIGO_PERIODO,
+        CODIGO_CUENTA_BANCO,
+        CODIGO_DETALLE_LIBRO,
+        CODIGO_DETALLE_EDO_CTA,
+        FECHA,
+        NUMERO,
+        MONTO,
+        EXTRA1,
+        EXTRA2,
+        EXTRA3,
+        USUARIO_INS,
+        FECHA_INS,
+        CODIGO_EMPRESA
+    )
+    SELECT CNT.CNT_S_CODIGO_TMP_CONCILIACION.NEXTVAL,
+           hist.CODIGO_CONCILIACION,
+           hist.CODIGO_PERIODO,
+           hist.CODIGO_CUENTA_BANCO,
+           hist.CODIGO_DETALLE_LIBRO,
+           hist.CODIGO_DETALLE_EDO_CTA,
+           hist.FECHA,
+           hist.NUMERO,
+           hist.MONTO,
+           'REVERSO_CIERRE',
+           hist.EXTRA2,
+           hist.EXTRA3,
+           p_USUARIO_ID,
+           SYSDATE,
+           hist.CODIGO_EMPRESA
+      FROM CNT.CNT_HIST_CONCILIACION hist
+     WHERE hist.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+       AND hist.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    UPDATE CNT.CNT_DETALLE_EDO_CTA d
+       SET d.STATUS = 'T',
+           d.USUARIO_UPD = p_USUARIO_ID,
+           d.FECHA_UPD = SYSDATE
+     WHERE d.CODIGO_EMPRESA = p_CODIGO_EMPRESA
+       AND EXISTS (
+             SELECT 1
+               FROM CNT.CNT_HIST_CONCILIACION hist
+              WHERE hist.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+                AND hist.CODIGO_DETALLE_EDO_CTA = d.CODIGO_DETALLE_EDO_CTA
+                AND hist.CODIGO_EMPRESA = d.CODIGO_EMPRESA
+       );
+
+    UPDATE CNT.CNT_DETALLE_LIBRO d
+       SET d.STATUS = 'T',
+           d.USUARIO_UPD = p_USUARIO_ID,
+           d.FECHA_UPD = SYSDATE
+     WHERE d.CODIGO_EMPRESA = p_CODIGO_EMPRESA
+       AND EXISTS (
+             SELECT 1
+               FROM CNT.CNT_HIST_CONCILIACION hist
+              WHERE hist.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+                AND hist.CODIGO_DETALLE_LIBRO = d.CODIGO_DETALLE_LIBRO
+                AND hist.CODIGO_EMPRESA = d.CODIGO_EMPRESA
+       );
+
+    UPDATE CNT.CNT_LIBROS l
+       SET l.STATUS = 'T',
+           l.USUARIO_UPD = p_USUARIO_ID,
+           l.FECHA_UPD = SYSDATE
+     WHERE l.CODIGO_EMPRESA = p_CODIGO_EMPRESA
+       AND EXISTS (
+             SELECT 1
+               FROM CNT.CNT_HIST_CONCILIACION hist
+               INNER JOIN CNT.CNT_DETALLE_LIBRO d
+                  ON d.CODIGO_DETALLE_LIBRO = hist.CODIGO_DETALLE_LIBRO
+                 AND d.CODIGO_EMPRESA = hist.CODIGO_EMPRESA
+              WHERE hist.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+                AND d.CODIGO_LIBRO = l.CODIGO_LIBRO
+                AND hist.CODIGO_EMPRESA = l.CODIGO_EMPRESA
+       );
+
+    SELECT NVL(SUM(CASE WHEN hist.CODIGO_DETALLE_EDO_CTA IS NOT NULL THEN hist.MONTO ELSE 0 END), 0),
+           NVL(SUM(CASE WHEN hist.CODIGO_DETALLE_LIBRO IS NOT NULL THEN hist.MONTO ELSE 0 END), 0)
+      INTO v_SALDO_BANCO, v_SALDO_LIBRO
+      FROM CNT.CNT_HIST_CONCILIACION hist
+     WHERE hist.CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+       AND hist.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    DELETE FROM CNT.CNT_HIST_CONCILIACION
+     WHERE CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+       AND CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    UPDATE CNT.CNT_CONCILIACIONES
+       SET USUARIO_CIERRE = NULL,
+           FECHA_CIERRE = NULL,
+           SALDO_BANCO = v_SALDO_BANCO,
+           SALDO_LIBRO = v_SALDO_LIBRO,
+           USUARIO_UPD = p_USUARIO_ID,
+           FECHA_UPD = SYSDATE
+     WHERE CODIGO_CONCILIACION = p_CODIGO_CONCILIACION
+       AND CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    p_Message := 'OK';
+EXCEPTION
+    WHEN OTHERS THEN
+        ROLLBACK TO SP_CNT_CONC_REV_START;
+        p_Message := SQLERRM;
+END;
+/
+
+CREATE OR REPLACE PROCEDURE CNT.SP_CNT_LIB_GEN (
+    p_CODIGO_CUENTA_BANCO IN  NUMBER,
+    p_FECHA_DESDE         IN  DATE,
+    p_FECHA_HASTA         IN  DATE,
+    p_USUARIO_ID          IN  NUMBER,
+    p_CODIGO_EMPRESA      IN  NUMBER,
+    p_CANTIDAD_LIBROS_OUT IN OUT NUMBER,
+    p_CANTIDAD_DET_OUT    IN OUT NUMBER,
+    p_Message             OUT VARCHAR2
+) AS
+    v_CODIGO_MAYOR       SIS.SIS_CUENTAS_BANCOS.CODIGO_MAYOR%TYPE;
+    v_CODIGO_AUXILIAR    SIS.SIS_CUENTAS_BANCOS.CODIGO_AUXILIAR%TYPE;
+    v_CODIGO_LIBRO       CNT.CNT_LIBROS.CODIGO_LIBRO%TYPE;
+    v_STATUS_LIBRO       CNT.CNT_LIBROS.STATUS%TYPE;
+    v_LIBROS_CREADOS     NUMBER := 0;
+    v_DETALLES_CREADOS   NUMBER := 0;
+    v_R63_CUENTA NUMBER;
+BEGIN
+    SAVEPOINT SP_CNT_LIB_GEN_START;
+    -- R63: all writers serialize on the same existing account, including first creation.
+    BEGIN
+        v_R63_CUENTA := p_CODIGO_CUENTA_BANCO;
+        CNT.PKG_CNT_MANUAL.BLOQUEAR_CUENTA(p_CODIGO_EMPRESA, v_R63_CUENTA);
+    EXCEPTION WHEN NO_DATA_FOUND THEN p_Message := 'Registro no encontrado para la empresa.'; RETURN;
+    END;
+
+    CNT.CNT_CMP_GUARD.LOCK_ALL;
+
+    p_CANTIDAD_LIBROS_OUT := 0;
+    p_CANTIDAD_DET_OUT := 0;
+
+    IF p_CODIGO_CUENTA_BANCO IS NULL OR p_CODIGO_CUENTA_BANCO <= 0 THEN
+        p_Message := 'Debe indicar la cuenta bancaria.';
+        RETURN;
+    END IF;
+
+    IF p_FECHA_DESDE IS NULL OR p_FECHA_HASTA IS NULL THEN
+        p_Message := 'Debe indicar el rango de fechas.';
+        RETURN;
+    END IF;
+
+    IF TRUNC(p_FECHA_DESDE) > TRUNC(p_FECHA_HASTA) THEN
+        p_Message := 'La fecha desde no puede ser mayor a la fecha hasta.';
+        RETURN;
+    END IF;
+
+    BEGIN
+        SELECT cb.CODIGO_MAYOR,
+               cb.CODIGO_AUXILIAR
+          INTO v_CODIGO_MAYOR,
+               v_CODIGO_AUXILIAR
+          FROM SIS.SIS_CUENTAS_BANCOS cb
+         WHERE cb.CODIGO_CUENTA_BANCO = p_CODIGO_CUENTA_BANCO
+           AND cb.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_Message := 'Cuenta bancaria no encontrada para la empresa.';
+            RETURN;
+    END;
+
+    IF v_CODIGO_MAYOR IS NULL OR v_CODIGO_AUXILIAR IS NULL THEN
+        p_Message := 'La cuenta bancaria no tiene mayor/auxiliar contable configurado.';
+        RETURN;
+    END IF;
+
+    FOR dia IN (
+        SELECT DISTINCT TRUNC(c.FECHA_COMPROBANTE) AS FECHA_LIBRO
+          FROM CNT.CNT_COMPROBANTES c
+          INNER JOIN CNT.CNT_DETALLE_COMPROBANTE d
+                  ON d.CODIGO_COMPROBANTE = c.CODIGO_COMPROBANTE
+         WHERE c.CODIGO_EMPRESA = p_CODIGO_EMPRESA AND c.ESTADO_CMP = 'FINALIZADO'
+           AND d.CODIGO_EMPRESA = p_CODIGO_EMPRESA
+           AND d.CODIGO_MAYOR = v_CODIGO_MAYOR
+           AND d.CODIGO_AUXILIAR = v_CODIGO_AUXILIAR
+           AND TRUNC(c.FECHA_COMPROBANTE) BETWEEN TRUNC(p_FECHA_DESDE) AND TRUNC(p_FECHA_HASTA)
+         ORDER BY TRUNC(c.FECHA_COMPROBANTE)
+    ) LOOP
+        BEGIN
+            SELECT l.CODIGO_LIBRO,
+                   NVL(l.STATUS, 'A')
+              INTO v_CODIGO_LIBRO,
+                   v_STATUS_LIBRO
+              FROM CNT.CNT_LIBROS l
+             WHERE l.CODIGO_CUENTA_BANCO = p_CODIGO_CUENTA_BANCO
+               AND l.CODIGO_EMPRESA = p_CODIGO_EMPRESA
+               AND TRUNC(l.FECHA_LIBRO) = dia.FECHA_LIBRO
+               AND ROWNUM = 1;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                v_CODIGO_LIBRO := CNT.CNT_S_CODIGO_LIBRO.NEXTVAL;
+                v_STATUS_LIBRO := 'A';
+
+                INSERT INTO CNT.CNT_LIBROS (
+                    CODIGO_LIBRO,
+                    CODIGO_CUENTA_BANCO,
+                    FECHA_LIBRO,
+                    STATUS,
+                    USUARIO_INS,
+                    FECHA_INS,
+                    CODIGO_EMPRESA
+                ) VALUES (
+                    v_CODIGO_LIBRO,
+                    p_CODIGO_CUENTA_BANCO,
+                    dia.FECHA_LIBRO,
+                    'A',
+                    p_USUARIO_ID,
+                    SYSDATE,
+                    p_CODIGO_EMPRESA
+                );
+
+                v_LIBROS_CREADOS := v_LIBROS_CREADOS + 1;
+        END;
+
+        IF v_STATUS_LIBRO = 'A' THEN
+            FOR mov IN (
+                SELECT
+                    c.CODIGO_COMPROBANTE,
+                    c.TIPO_COMPROBANTE_ID,
+                    c.ORIGEN_ID,
+                    SUBSTR(NVL(NULLIF(TRIM(d.REFERENCIA1), ''), c.NUMERO_COMPROBANTE), 1, 20) AS NUMERO_DOCUMENTO,
+                    SUBSTR(NVL(NULLIF(TRIM(d.DESCRIPCION), ''), NVL(c.OBSERVACION, 'Movimiento contable bancario')), 1, 1000) AS DESCRIPCION,
+                    SUM(NVL(d.MONTO, 0)) AS MONTO
+                  FROM CNT.CNT_COMPROBANTES c
+                  INNER JOIN CNT.CNT_DETALLE_COMPROBANTE d
+                          ON d.CODIGO_COMPROBANTE = c.CODIGO_COMPROBANTE
+                 WHERE c.CODIGO_EMPRESA = p_CODIGO_EMPRESA AND c.ESTADO_CMP = 'FINALIZADO'
+                   AND d.CODIGO_EMPRESA = p_CODIGO_EMPRESA
+                   AND d.CODIGO_MAYOR = v_CODIGO_MAYOR
+                   AND d.CODIGO_AUXILIAR = v_CODIGO_AUXILIAR
+                   AND TRUNC(c.FECHA_COMPROBANTE) = dia.FECHA_LIBRO
+                 GROUP BY
+                    c.CODIGO_COMPROBANTE,
+                    c.TIPO_COMPROBANTE_ID,
+                    c.ORIGEN_ID,
+                    SUBSTR(NVL(NULLIF(TRIM(d.REFERENCIA1), ''), c.NUMERO_COMPROBANTE), 1, 20),
+                    SUBSTR(NVL(NULLIF(TRIM(d.DESCRIPCION), ''), NVL(c.OBSERVACION, 'Movimiento contable bancario')), 1, 1000)
+            ) LOOP
+                BEGIN
+                    INSERT INTO CNT.CNT_DETALLE_LIBRO (
+                        CODIGO_DETALLE_LIBRO,
+                        CODIGO_LIBRO,
+                        TIPO_DOCUMENTO_ID,
+                        CODIGO_IDENTIFICADOR,
+                        ORIGEN_ID,
+                        NUMERO_DOCUMENTO,
+                        DESCRIPCION,
+                        MONTO,
+                        STATUS,
+                        USUARIO_INS,
+                        FECHA_INS,
+                        CODIGO_EMPRESA
+                    )
+                    SELECT
+                        CNT.CNT_S_CODIGO_DETALLE_LIBRO.NEXTVAL,
+                        v_CODIGO_LIBRO,
+                        mov.TIPO_COMPROBANTE_ID,
+                        mov.CODIGO_COMPROBANTE,
+                        mov.ORIGEN_ID,
+                        mov.NUMERO_DOCUMENTO,
+                        mov.DESCRIPCION,
+                        mov.MONTO,
+                        'A',
+                        p_USUARIO_ID,
+                        SYSDATE,
+                        p_CODIGO_EMPRESA
+                      FROM DUAL
+                     WHERE NOT EXISTS (
+                        SELECT 1
+                          FROM CNT.CNT_DETALLE_LIBRO dl
+                         WHERE dl.CODIGO_LIBRO = v_CODIGO_LIBRO
+                           AND dl.TIPO_DOCUMENTO_ID = mov.TIPO_COMPROBANTE_ID
+                           AND dl.NUMERO_DOCUMENTO = mov.NUMERO_DOCUMENTO
+                     );
+
+                    v_DETALLES_CREADOS := v_DETALLES_CREADOS + SQL%ROWCOUNT;
+                EXCEPTION
+                    WHEN DUP_VAL_ON_INDEX THEN
+                        NULL;
+                END;
+            END LOOP;
+        END IF;
+    END LOOP;
+
+    p_CANTIDAD_LIBROS_OUT := v_LIBROS_CREADOS;
+    p_CANTIDAD_DET_OUT := v_DETALLES_CREADOS;
+    p_Message := 'OK';
+EXCEPTION
+    WHEN OTHERS THEN
+        ROLLBACK TO SP_CNT_LIB_GEN_START;
+        p_CANTIDAD_LIBROS_OUT := 0;
+        p_CANTIDAD_DET_OUT := 0;
+        p_Message := SQLERRM;
+END;
+/
+
+CREATE OR REPLACE PROCEDURE CNT.SP_CNT_BCO_ARC_CONFIRM (
+    p_CODIGO_BANCO_ARCHIVO_CONTROL IN  NUMBER,
+    p_USUARIO_ID                   IN  NUMBER,
+    p_CODIGO_EMPRESA               IN  NUMBER,
+    p_CODIGO_ESTADO_CUENTA_OUT     OUT NUMBER,
+    p_CANTIDAD_OUT                 OUT NUMBER,
+    p_Message                      OUT VARCHAR2
+) AS
+    v_CONFIRMADO          NUMBER;
+    v_CODIGO_CUENTA_BANCO CNT.CNT_BANCO_ARCHIVO_CONTROL.CODIGO_CUENTA_BANCO%TYPE;
+    v_FECHA_DESDE         DATE;
+    v_FECHA_HASTA         DATE;
+    v_SALDO_INICIAL       NUMBER;
+    v_SALDO_FINAL         NUMBER;
+    v_R63_CUENTA NUMBER;
+BEGIN
+    SAVEPOINT SP_CNT_BCO_ARC_CONFIRM_START;
+
+    -- R63: all writers serialize on the same existing account, including first creation.
+    BEGIN
+        SELECT CODIGO_CUENTA_BANCO INTO v_R63_CUENTA FROM CNT.CNT_BANCO_ARCHIVO_CONTROL WHERE CODIGO_BANCO_ARCHIVO_CONTROL = p_CODIGO_BANCO_ARCHIVO_CONTROL AND CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+        CNT.PKG_CNT_MANUAL.BLOQUEAR_CUENTA(p_CODIGO_EMPRESA, v_R63_CUENTA);
+    EXCEPTION WHEN NO_DATA_FOUND THEN p_Message := 'Registro no encontrado para la empresa.'; RETURN;
+    END;
+    p_CODIGO_ESTADO_CUENTA_OUT := NULL;
+    p_CANTIDAD_OUT := 0;
+
+    BEGIN
+        SELECT ctl.CODIGO_CUENTA_BANCO,
+               ctl.FECHA_DESDE,
+               ctl.FECHA_HASTA,
+               ctl.SALDO_INICIAL,
+               ctl.SALDO_FINAL,
+               CASE WHEN ctl.CODIGO_ESTADO_CUENTA IS NULL THEN 0 ELSE 1 END
+          INTO v_CODIGO_CUENTA_BANCO, v_FECHA_DESDE, v_FECHA_HASTA, v_SALDO_INICIAL, v_SALDO_FINAL, v_CONFIRMADO
+          FROM CNT.CNT_BANCO_ARCHIVO_CONTROL ctl
+         WHERE ctl.CODIGO_BANCO_ARCHIVO_CONTROL = p_CODIGO_BANCO_ARCHIVO_CONTROL
+           AND ctl.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            p_Message := 'Control de archivo no encontrado.';
+            RETURN;
+    END;
+
+    IF v_CONFIRMADO = 1 THEN
+        p_Message := 'El archivo ya fue confirmado.';
+        RETURN;
+    END IF;
+
+    SELECT COUNT(1)
+      INTO p_CANTIDAD_OUT
+      FROM CNT.CNT_BANCO_ARCHIVO det
+     WHERE det.CODIGO_BANCO_ARCHIVO_CONTROL = p_CODIGO_BANCO_ARCHIVO_CONTROL
+       AND det.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    IF p_CANTIDAD_OUT = 0 THEN
+        p_Message := 'El archivo no tiene movimientos para confirmar.';
+        RETURN;
+    END IF;
+
+    SAVEPOINT SP_CNT_BCO_ARC_CONFIRM_START;
+
+    SELECT CNT.CNT_S_CODIGO_ESTADO_CUENTA.NEXTVAL
+      INTO p_CODIGO_ESTADO_CUENTA_OUT
+      FROM DUAL;
+
+    INSERT INTO CNT.CNT_ESTADO_CUENTAS (
+        CODIGO_ESTADO_CUENTA,
+        CODIGO_CUENTA_BANCO,
+        NUMERO_ESTADO_CUENTA,
+        FECHA_DESDE,
+        FECHA_HASTA,
+        SALDO_INICIAL,
+        SALDO_FINAL,
+        USUARIO_INS,
+        FECHA_INS,
+        CODIGO_EMPRESA
+    ) VALUES (
+        p_CODIGO_ESTADO_CUENTA_OUT,
+        v_CODIGO_CUENTA_BANCO,
+        TO_CHAR(p_CODIGO_BANCO_ARCHIVO_CONTROL),
+        v_FECHA_DESDE,
+        v_FECHA_HASTA,
+        NVL(v_SALDO_INICIAL, 0),
+        NVL(v_SALDO_FINAL, 0),
+        p_USUARIO_ID,
+        SYSDATE,
+        p_CODIGO_EMPRESA
+    );
+
+    INSERT INTO CNT.CNT_DETALLE_EDO_CTA (
+        CODIGO_DETALLE_EDO_CTA,
+        CODIGO_ESTADO_CUENTA,
+        TIPO_TRANSACCION_ID,
+        NUMERO_TRANSACCION,
+        FECHA_TRANSACCION,
+        DESCRIPCION,
+        MONTO,
+        STATUS,
+        USUARIO_INS,
+        FECHA_INS,
+        CODIGO_EMPRESA
+    )
+    SELECT CNT.CNT_S_CODIGO_DETALLE_EDO_CTA.NEXTVAL,
+           p_CODIGO_ESTADO_CUENTA_OUT,
+           det.TIPO_TRANSACCION_ID,
+           det.NUMERO_TRANSACCION,
+           det.FECHA_TRANSACCION,
+           det.DESCRIPCION_TRANSACCION,
+           det.MONTO_TRANSACCION,
+           'T',
+           p_USUARIO_ID,
+           SYSDATE,
+           det.CODIGO_EMPRESA
+      FROM CNT.CNT_BANCO_ARCHIVO det
+     WHERE det.CODIGO_BANCO_ARCHIVO_CONTROL = p_CODIGO_BANCO_ARCHIVO_CONTROL
+       AND det.CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    UPDATE CNT.CNT_BANCO_ARCHIVO_CONTROL
+       SET CODIGO_ESTADO_CUENTA = p_CODIGO_ESTADO_CUENTA_OUT,
+           USUARIO_UPD = p_USUARIO_ID,
+           FECHA_UPD = SYSDATE
+     WHERE CODIGO_BANCO_ARCHIVO_CONTROL = p_CODIGO_BANCO_ARCHIVO_CONTROL
+       AND CODIGO_EMPRESA = p_CODIGO_EMPRESA;
+
+    p_Message := 'OK';
+EXCEPTION
+    WHEN OTHERS THEN
+        ROLLBACK TO SP_CNT_BCO_ARC_CONFIRM_START;
+        p_CODIGO_ESTADO_CUENTA_OUT := NULL;
+        p_CANTIDAD_OUT := 0;
+        p_Message := SQLERRM;
+END;
+/
