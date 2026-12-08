@@ -10,10 +10,12 @@ using System.Security.Claims;
 namespace OssmmasoftVerticalSlice.Features.Contabilidad;
 
 public record CntManualCatalogQuery(int UsuarioId, int CodigoCuentaBanco = 0, string Buscar = "", int Pagina = 1, int Tamano = 30);
+public record CntManualSaldoSugQuery(int UsuarioId, int CodigoCuentaBanco, DateTime? FechaDesde);
 public record CntManualCapQuery(int UsuarioId, string Clase, int CodigoMaestro = 0, int CodigoDetalle = 0, int CodigoCuentaBanco = 0, DateTime? FechaDesde = null, DateTime? FechaHasta = null);
 public record CntManualTipo(int DescripcionId, string Codigo, string Descripcion, string Columna, string Signo);
-public record CntManualDocumento(int CodigoCheque, string NumeroDocumento, string Descripcion, decimal Monto, string Status, string TipoCodigo);
+public record CntManualDocumento(int CodigoCheque, string NumeroDocumento, string Descripcion, decimal Monto, string Status, string TipoCodigo, string Origen = "CHEQUE");
 public record CntManualCatalogResponse(List<CntManualTipo> TiposTransaccion, List<CntManualTipo> TiposDocumento, List<CntManualDocumento> Documentos, int TotalDocumentos);
+public record CntManualSaldoSugResponse(decimal? SaldoSugerido, string Origen, string Referencia, DateTime? FechaReferencia);
 public record CntManualCapResponse(bool PuedeEditarMaestro, bool PuedeInsertarDetalle, bool PuedeEditarDetalle, string MotivoMaestro, string MotivoDetalle);
 public record CntManualSaveResponse(int Codigo, int CodigoMaestro);
 public record CntManualEstadoCommand(int UsuarioId, int CodigoEstadoCuenta, int CodigoCuentaBanco, string NumeroEstadoCuenta, DateTime? FechaDesde, DateTime? FechaHasta, decimal? SaldoInicial, decimal? SaldoFinal, string ClaveOperacion = "");
@@ -27,6 +29,8 @@ public class CntManualController(CntManualHandler handler) : ControllerBase
 {
     [HttpPost("Catalogos")]
     public async Task<IActionResult> Catalogos(CntManualCatalogQuery value) => Ok(await handler.Catalogos(value, User, Request));
+    [HttpPost("SaldoInicialSugerido")]
+    public async Task<IActionResult> SaldoInicialSugerido(CntManualSaldoSugQuery value) => Ok(await handler.SaldoInicialSugerido(value, User, Request));
     [HttpPost("Capacidades")]
     public async Task<IActionResult> Capacidades(CntManualCapQuery value) => Ok(await handler.Capacidades(value, User, Request));
     [HttpPost("GuardarEstado")]
@@ -59,6 +63,22 @@ public class CntManualHandler(ConnectionDB db, IConfiguration config)
         while (await reader.ReadAsync()) rows.Add(map(reader));
         return rows;
     }
+    private static bool HasColumn(IDataReader r, string name)
+    {
+        for (var i = 0; i < r.FieldCount; i++)
+            if (string.Equals(r.GetName(i), name, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+    private static decimal? ReadNullableDecimal(IDataReader r, string name)
+    {
+        var ord = r.GetOrdinal(name);
+        return r.IsDBNull(ord) ? null : Convert.ToDecimal(r.GetValue(ord));
+    }
+    private static DateTime? ReadNullableDate(IDataReader r, string name)
+    {
+        var ord = r.GetOrdinal(name);
+        return r.IsDBNull(ord) ? null : Convert.ToDateTime(r.GetValue(ord));
+    }
     public async Task<ResultDto<CntManualCatalogResponse>> Catalogos(CntManualCatalogQuery value, ClaimsPrincipal user, HttpRequest request)
     {
         var access = await CntCatalogAdminSupport.ValidateAsync(db, config, user, request, value.UsuarioId, CntSecurity.ConciliacionView);
@@ -81,10 +101,43 @@ public class CntManualHandler(ConnectionDB db, IConfiguration config)
             var text = CntDb.GetMessage(msg); if (!CntDb.IsSuccessMessage(text)) return Invalid<CntManualCatalogResponse>(Clean(text));
             CntManualTipo Tipo(IDataReader r) => new(r.SafeGetInt32("DESCRIPCION_ID"), r.SafeGetString("CODIGO"), r.SafeGetString("DESCRIPCION"), r.SafeGetString("COLUMNA"), r.SafeGetString("SIGNO"));
             var data = new CntManualCatalogResponse(await Read(tdt, Tipo), await Read(tdd, Tipo),
-                await Read(doc, r => new CntManualDocumento(r.SafeGetInt32("CODIGO_CHEQUE"), r.SafeGetString("NUMERO_DOCUMENTO"), r.SafeGetString("DESCRIPCION"), r.SafeGetDecimal("MONTO"), r.SafeGetString("STATUS"), r.SafeGetString("TIPO_CODIGO"))), CntDb.GetIntOutput(total));
+                await Read(doc, r => new CntManualDocumento(
+                    r.SafeGetInt32("CODIGO_CHEQUE"),
+                    r.SafeGetString("NUMERO_DOCUMENTO"),
+                    r.SafeGetString("DESCRIPCION"),
+                    r.SafeGetDecimal("MONTO"),
+                    r.SafeGetString("STATUS"),
+                    r.SafeGetString("TIPO_CODIGO"),
+                    HasColumn(r, "ORIGEN") ? r.SafeGetString("ORIGEN") : "CHEQUE")), CntDb.GetIntOutput(total));
             return new(data) { IsValid = true, Message = text, Page = value.Pagina, CantidadRegistros = data.TotalDocumentos, TotalPage = (int)Math.Ceiling((double)data.TotalDocumentos / value.Tamano) };
         }
         catch (Exception ex) { return Invalid<CntManualCatalogResponse>($"Error tecnico: {ex.Message}"); }
+    }
+    public async Task<ResultDto<CntManualSaldoSugResponse>> SaldoInicialSugerido(CntManualSaldoSugQuery value, ClaimsPrincipal user, HttpRequest request)
+    {
+        var access = await CntCatalogAdminSupport.ValidateAsync(db, config, user, request, value.UsuarioId, CntSecurity.ConciliacionView);
+        if (!access.IsValid) return Invalid<CntManualSaldoSugResponse>(access.Message);
+        if (value.CodigoCuentaBanco <= 0 || !value.FechaDesde.HasValue)
+            return new(new(null, "NINGUNO", string.Empty, null)) { IsValid = true, Message = "OK" };
+        using var cn = db.GetCntConnection(); var error = await Open(cn); if (error is not null) return Invalid<CntManualSaldoSugResponse>(error);
+        try
+        {
+            using var cmd = Command(cn, "SALDO_INICIAL_SUG");
+            Add(cmd, "p_EMPRESA", OracleDbType.Int32, access.Empresa);
+            Add(cmd, "p_CUENTA", OracleDbType.Int32, value.CodigoCuentaBanco);
+            Add(cmd, "p_DESDE", OracleDbType.Date, value.FechaDesde.Value.Date);
+            var rows = cmd.Parameters.Add("p_ResultSet", OracleDbType.RefCursor, ParameterDirection.Output);
+            var msg = cmd.Parameters.Add("p_Message", OracleDbType.Varchar2, 4000, null, ParameterDirection.Output);
+            await cmd.ExecuteNonQueryAsync();
+            var text = CntDb.GetMessage(msg); if (!CntDb.IsSuccessMessage(text)) return Invalid<CntManualSaldoSugResponse>(Clean(text));
+            var data = await Read(rows, r => new CntManualSaldoSugResponse(
+                ReadNullableDecimal(r, "SALDO_SUGERIDO"),
+                r.SafeGetString("ORIGEN"),
+                r.SafeGetString("REFERENCIA"),
+                ReadNullableDate(r, "FECHA_REFERENCIA")));
+            return data.Count == 1 ? new(data[0]) { IsValid = true, Message = text } : new(new(null, "NINGUNO", string.Empty, null)) { IsValid = true, Message = text };
+        }
+        catch (Exception ex) { return Invalid<CntManualSaldoSugResponse>($"Error tecnico: {ex.Message}"); }
     }
     public async Task<ResultDto<CntManualCapResponse>> Capacidades(CntManualCapQuery value, ClaimsPrincipal user, HttpRequest request)
     {
